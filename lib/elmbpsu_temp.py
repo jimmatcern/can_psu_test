@@ -219,8 +219,9 @@ class OpcUaReader:
         from asyncua.sync import Client
         from asyncua import ua
         if self.client is None:
-            self.client = Client(url=self.endpoint, timeout=self.timeout)
-            self.client.connect()
+            client = Client(url=self.endpoint, timeout=self.timeout)
+            client.connect()            # on failure nothing is kept, so close() has nothing to disconnect
+            self.client = client
         try:
             ns = self.client.get_namespace_index(self.ns_uri)
         except Exception:
@@ -274,7 +275,7 @@ class TempMonitor:
         self._last_ts = {}
         self._last_change = None
         self._level = {}               # sensor -> 'warn' | 'alarm' | None  (edge detection)
-        self._t0 = None
+        self._t0 = self._t_last = None
         self._csv = self._writer = None
         self.connected = False
 
@@ -358,6 +359,7 @@ class TempMonitor:
         now = self.clock()
         self.connected = True
         with self._lock:
+            self._t_last = now
             fresh = False
             for r in readings:
                 self._latest[r.name] = r
@@ -450,7 +452,8 @@ class TempMonitor:
     def summary_text(self):
         st = self.stats()
         lines = ["temperatures over %.0f s (%d samples)" %
-                 ((self.rows[-1][0] - self._t0) if self.rows and self._t0 else 0, len(self.rows)),
+                 ((self._t_last - self._t0) if self._t_last and self._t0 else 0,
+                  max(d["n"] for d in st.values())),
                  "  %-9s %-24s %7s %7s %7s %7s %7s" % ("sensor", "label", "first", "last", "min", "max", "rise")]
         for s in self.smap.sensors:
             d = st[s.name]
@@ -497,7 +500,7 @@ def cmd_sensors(args, smap):
     if cfg and os.path.exists(cfg):
         with open(cfg) as fh:
             problems = check_against_config(smap, fh.read())
-        print("server config %s: %s" % (cfg, "consistent" if not problems else ""))
+        print("server config %s: %s" % (cfg, "consistent" if not problems else "DOES NOT MATCH the map"))
         for p in problems:
             print("  PROBLEM: " + p)
         return 1 if problems else 0
@@ -521,7 +524,7 @@ def cmd_read(args, smap):
             status = "warn >= %g" % s.warn
         bad += status not in ("Good",) and not status.startswith("warn")
         print("%-9s %-24s %s  %s%s" % (r.name, s.label[:24], _fmt(r.value), status,
-                                       "   " + r.ts.strftime("%H:%M:%S") if r.ts else ""))
+                                       "   " + r.ts.astimezone().strftime("%H:%M:%S") if r.ts else ""))
     return 1 if bad else 0
 
 

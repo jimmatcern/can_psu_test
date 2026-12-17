@@ -536,6 +536,8 @@ fr.freeze = True; T[0] += 100; mon.read_once()
 check("stale data is reported", any("no new data" in e[1] for e in mon.errors), True)
 _json.dumps(mon.to_dict(), default=str)
 check("to_dict is JSON-serialisable and counts marks", [m["event"] for m in mon.to_dict()["marks"]][:1], ["branch 3 ON"])
+n_data = mon.stats()["TEMP_1"]["n"]
+check("summary counts data samples, not marks or alarm rows", ("(%d samples)" % n_data in mon.summary_text(), n_data < len(mon.rows)), (True, True))
 check("summary names the labels and the alarm", ("inlet" in mon.summary_text(), "ALARM TEMP_1" in mon.summary_text()), (True, True))
 
 print("temperature monitor (thread, CSV, reconnect)")

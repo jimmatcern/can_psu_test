@@ -276,6 +276,60 @@ put back to PRE-OPERATIONAL. The circuit, the failure signatures and the lessons
 from the 2026-12-17 bench session — three ELMBs, three different outcomes — are in
 [docs/TEMPERATURE.md](docs/TEMPERATURE.md).
 
+### Hardware: connecting the temperature ELMB
+
+**On the same CAN bus as the crate.** In the current configuration the temperature ELMB
+is not on its own interface: it is a second node on the bus the crate's control ELMB
+already uses (`can13`, 125 kbit/s). One SysTec port, one bus, two nodes with different
+ids, and one server that serves both:
+
+```
+PC ── SysTec CAN-to-USB (can13, 125 kbit/s) ══ CAN bus ══╦══ crate control ELMB    node 57
+                                                          ╚══ temperature ELMB      node 34  ── 4 NTCs (ch0-3)
+```
+
+- The two nodes must have **different ids**, and the id belongs to the unit that is plugged in,
+  not to the position: swap the ELMB and it changes (`elmb-probe find` shows id and serial;
+  `elmb-config set-id` updates the server config).
+- The bus needs **120 Ω terminators at its two physical ends**, and the control bus has none
+  built in ([docs/REFERENCE.md](docs/REFERENCE.md) §1). Adding a node does not change that.
+- Only one master on the bus: while the server runs, `elmb-probe` refuses to talk SDO to it
+  (§8 above, [docs/TEMPERATURE.md](docs/TEMPERATURE.md) §3). Stop the server first for bring-up.
+- If you would rather not share the bus, give the sensors a second port:
+  `elmb-config add-temp ... --bus tempBus --port can15`. Never `can9` (the lab's own monitor).
+
+**Cabling.** The ELMB is connected to the temperature motherboard with the **ribbon cable
+and the extender**, not plugged in directly. After any change, re-seat the connections
+firmly: whether node 30's dead channels were a bad connector contact or a defective module is
+still open ([docs/HANDOFF.md](docs/HANDOFF.md) §5).
+
+**Sensors.** The motherboard is built for **NTC thermistors** (10 kΩ class), one per ADC
+channel 0–3, each read through the board's resistor network: the lab's conversion assumes
+**1 MΩ in series from 2.5 V**, so the ADC sees tens of millivolts (about 28 mV at 22 °C,
+[docs/TEMPERATURE.md](docs/TEMPERATURE.md) §1). **Other sensor types need a different PCB with a
+different resistor network** — the default board
+and the default formula are for NTCs only. With a different network the conversion changes
+too: `--series-ohm` for `elmb-probe adc` and `elmb-config add-temp` (the Steinhart–Hart
+coefficients are those of a 10 kΩ NTC). Before connecting, meter each sensor *at the motherboard* and predict
+the reading (`elmb-probe ntc --ohm 11500` → ~28 mV, ~22 °C).
+
+**Not every ELMB works — check each one before you trust it.** Three ELMBs were tried on the same
+motherboard and sensors on 2026-12-17; only one worked, and the two that did not failed differently:
+
+| symptom | what it was | how you see it |
+|---|---|---|
+| ch0–3 pinned at ~0 V, **no emergency, flags normal** | silent fault: converts but no excitation reaches the sensors | only `elmb-probe adc --expect 0-3` (`pinned-low`); nothing is flagged, so the server's `TEMP_n` look Good |
+| **no data** (no TPDO3) and an **emergency frame on every SYNC**, `00 50 90 01 …` | ADC fault, error 0x5000 / analog input | `elmb-probe adc` says `no-data`; the emergencies show in `candump` and the server log |
+| ch0–3 steady at 25–30 mV | working | `ok` |
+
+So: a missing emergency does not mean a healthy ELMB, and an ELMB that does send emergencies
+is not usable until the fault is gone. Firmware did not separate good from bad. **Identify
+units by serial** (the node id changes), keep a known-good ELMB (B154) to tell a bad module from a
+bad motherboard — swap *only* the module and repeat — and run `elmb-probe find` then
+`elmb-probe --iface can13 --node <id> adc --expect 0-3` after every swap. Details and the
+open questions on E021 and B349: [docs/TEMPERATURE.md](docs/TEMPERATURE.md) §4–5,
+[docs/HANDOFF.md](docs/HANDOFF.md) §5.
+
 ### Monitoring the temperatures (while the PSU test runs)
 
 Once the temperature ELMB is in the server config, the server publishes `TEMP_1..4`

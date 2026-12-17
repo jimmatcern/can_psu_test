@@ -415,6 +415,7 @@ the plot, and `elmbpsu-temp`'s output):
 | every sensor: *not in the OPC-UA server's address space* (`BadNodeIdUnknown`) | the sensors were renamed (or added) and the running server still has the old config | `elmbpsu-server restart`, then `./elmbpsu-web.sh restart` |
 | *OPC-UA server not reachable*; `elmbpsu-temp read` fails to connect | server not running, or another port/host | `elmbpsu-server status` / `start`; `--endpoint` if it is elsewhere (`./elmbpsu-web.sh start --endpoint opc.tcp://host:port`) |
 | connected, but *no new data for more than 60 s* | the server runs but the ELMB delivers nothing: not OPERATIONAL, SYNC not running, wrong node id, or a faulty ELMB | stop the server and `elmb-probe find`, `elmb-probe ... adc --expect 0-3`; see the faulty-ELMB table in "Hardware: connecting the temperature ELMB" above |
+| *Bad (BadWaitingForInitialData)* for a few seconds after a server restart | normal: the server has not had its first ADC sweep yet | wait up to one SYNC interval (10 s); it clears by itself |
 | one sensor *Bad* (`adcFlag` ≥ 128) | that channel's input is in error: sensor/connector | meter the sensor at the motherboard; `elmb-probe ... adc` |
 | one sensor reads 0 or a frozen/odd value, **not** Bad | open or shorted input, or the no-excitation ELMB fault | same: judge by `elmb-probe adc --expect 0-3`, not by the page |
 | `./elmbpsu-web.sh start` says the server exited: *Address already in use* | the port is taken (often by an earlier copy) | `./elmbpsu-web.sh status`; or `start --port 8081` |

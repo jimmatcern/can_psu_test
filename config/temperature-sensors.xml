@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Temperature sensor map for the temperature ELMB - read by lib/elmbpsu_temp.py
+  (elmbpsu-temp, TempMonitor) and turned into the server's calculated variables by
+  "elmb-config apply-sensors". docs/TEMPERATURE.md section 7 explains how the pieces fit.
+
+  Why a separate file: the CanOpenOpcUa config can name a sensor (the CalculatedVariable
+  "name" becomes the OPC-UA variable name) but has no field for a description or a
+  location, and the server publishes no Description attribute. Everything beyond the
+  name lives here.
+
+  <elmb>    bus / node are the NAMES in config-elmbpsu.xml (not the CAN node id: that
+            changes when the ELMB is swapped, set it with "elmb-config set-id").
+            serial is the physical unit (elmb-probe find) - for people, not read by code.
+  <ntc>     the circuit the formula assumes: NTC in series with seriesOhm from vref
+            volts, Steinhart-Hart coefficients of the lab (docs/TEMPERATURE.md section 1).
+  <sensor>  name      OPC-UA variable name: letters, digits, "_"; unique. Renaming it changes
+                      the node id a client reads - re-run elmb-config apply-sensors.
+            channel   ADC channel the NTC is wired to (0-63); one sensor per channel.
+            label     what a person calls it. location: where it is mounted.
+            warn/alarm  degC limits (optional). TempMonitor flags warn, and an alarm sets
+                      tm.tripped so a running test can stop.
+-->
+<temperatureSensors version="1">
+  <elmb bus="psuCtrlBus" node="tempElmb" serial="B154"/>
+  <ntc seriesOhm="1000000" vref="2.5"/>
+
+  <!-- Placeholders: nobody has written down where the four NTCs are mounted yet.
+       Fill in label/location (and rename TEMP_n if you like), then
+       elmb-config apply-sensors. Limits are the generic "something is wrong" values. -->
+  <sensor name="TEMP_1" channel="0" label="NTC 1" location="" warn="45" alarm="60"/>
+  <sensor name="TEMP_2" channel="1" label="NTC 2" location="" warn="45" alarm="60"/>
+  <sensor name="TEMP_3" channel="2" label="NTC 3" location="" warn="45" alarm="60"/>
+  <sensor name="TEMP_4" channel="3" label="NTC 4" location="" warn="45" alarm="60"/>
+</temperatureSensors>

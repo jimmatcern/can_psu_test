@@ -59,11 +59,13 @@ OUR_FILES=(
   "lib/elmbpsu_server.py"
   "lib/elmb_tools.py"
   "lib/elmb_config.py"
+  "lib/elmbpsu_temp.py"
   "tests/selftest.py"
   "tests/smoke_test.py"
   "tests/crate_scan.py"
   "config/config-elmbpsu.xml"
   "config/ServerConfig-elmbpsu.xml"
+  "config/temperature-sensors.xml"
 )
 
 info()  { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
@@ -86,7 +88,8 @@ Usage: ./setup.sh [options]
                    Required only if you intend to BUILD the OPC-UA server.
   --no-venv        skip creating .venv. Only elmbpsu_opcua.py needs it;
                    tests/can_diag.py, lib/elmbpsu_can.py, lib/elmb_tools.py and
-                   lib/elmb_config.py are stdlib only.
+                   lib/elmb_config.py are stdlib only (elmbpsu_temp.py
+                   loads asyncua only when it connects).
   --python PATH    interpreter to build the venv with (default: the newest
                    python3.X found on PATH).
   --check          verify an existing workspace, clone nothing, build nothing.
@@ -253,7 +256,8 @@ WRAP
   wrapper elmbpsu-cratescan tests/crate_scan.py
   wrapper elmb-probe    lib/elmb_tools.py
   wrapper elmb-config   lib/elmb_config.py
-  ok "elmbpsu-can, elmbpsu-opcua, elmbpsu-server, can-diag, elmbpsu-selftest, elmbpsu-smoketest, elmbpsu-cratescan, elmb-probe, elmb-config on PATH once activated"
+  wrapper elmbpsu-temp  lib/elmbpsu_temp.py
+  ok "elmbpsu-can, elmbpsu-opcua, elmbpsu-server, can-diag, elmbpsu-selftest, elmbpsu-smoketest, elmbpsu-cratescan, elmb-probe, elmb-config, elmbpsu-temp on PATH once activated"
 
   # --- repo paths as environment variables ---------------------------------
   if ! grep -q '# >>> can_psu_test >>>' "$VENV/bin/activate" 2>/dev/null; then
@@ -343,7 +347,7 @@ verify() {
       fail "$x is not well-formed"; rc=1
     fi
   done
-  for s in tests/can_diag.py lib/elmbpsu_can.py lib/elmbpsu_opcua.py lib/elmbpsu_server.py lib/elmb_tools.py lib/elmb_config.py tests/smoke_test.py tests/crate_scan.py; do
+  for s in tests/can_diag.py lib/elmbpsu_can.py lib/elmbpsu_opcua.py lib/elmbpsu_server.py lib/elmb_tools.py lib/elmb_config.py lib/elmbpsu_temp.py tests/smoke_test.py tests/crate_scan.py; do
     if python3 -c "import ast; ast.parse(open('$SCRIPT_DIR/$s').read())" 2>/dev/null; then
       ok "$s parses"
     else

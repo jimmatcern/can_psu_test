@@ -257,7 +257,8 @@ WRAP
   wrapper elmb-probe    lib/elmb_tools.py
   wrapper elmb-config   lib/elmb_config.py
   wrapper elmbpsu-temp  lib/elmbpsu_temp.py
-  ok "elmbpsu-can, elmbpsu-opcua, elmbpsu-server, can-diag, elmbpsu-selftest, elmbpsu-smoketest, elmbpsu-cratescan, elmb-probe, elmb-config, elmbpsu-temp on PATH once activated"
+  wrapper elmbpsu-web   lib/elmbpsu_web.py
+  ok "elmbpsu-can, elmbpsu-opcua, elmbpsu-server, can-diag, elmbpsu-selftest, elmbpsu-smoketest, elmbpsu-cratescan, elmb-probe, elmb-config, elmbpsu-temp, elmbpsu-web on PATH once activated"
 
   # --- repo paths as environment variables ---------------------------------
   if ! grep -q '# >>> can_psu_test >>>' "$VENV/bin/activate" 2>/dev/null; then

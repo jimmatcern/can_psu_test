@@ -17,6 +17,8 @@ venv/
 candump*.txt
 # measurement dumps (elmbpsu-cratescan --json, etc.)
 *.json
+# temperature logs written by elmbpsu-web
+/data/
 
 # --- editors / OS ----------------------------------------------------------
 .vscode/

@@ -89,6 +89,7 @@ try:
     from elmbpsu_server import OpcUaServer, ServerError
     from elmbpsu_opcua import (PsuCrate, NS_URI, branch_channels, adc_volts,
                                to_volts, to_amps)
+    from elmbpsu_temp import TempMonitor, SensorMapError
     from asyncua.sync import Client
 except ImportError as exc:
     sys.exit(f"error: cannot import required modules ({exc}).\n"
@@ -1114,6 +1115,16 @@ def main():
                         "(default: nodeGuardIntervalMs + syncIntervalMs + 10s)")
     g.add_argument("--sync-interval-ms", type=float, default=None,
                    help="override the Bus/@syncIntervalMs read from the config")
+    g = p.add_argument_group("temperatures (docs/TEMPERATURE.md section 7)")
+    g.add_argument("--temps", action="store_true",
+                   help="log the temperature ELMB's sensors during the scan, mark each "
+                        "step, print a summary and put it in --json; an ALARM limit "
+                        "from the sensor map counts as a fault, no readings at all as "
+                        "'could not judge'")
+    g.add_argument("--temp-sensors", default=None,
+                   help="sensor map (default $CAN_PSU_CONFIG/temperature-sensors.xml)")
+    g.add_argument("--temp-csv", default=None, help="write every sample and mark here")
+    g.add_argument("--temp-period", type=float, default=2.0, help="seconds between reads")
     args = p.parse_args()
 
     if args.v_on_min is None:
@@ -1180,6 +1191,25 @@ def main():
         crate = PsuCrate(client, ns, args.bus, args.node)
         nodes = crate.ai_nodes(args.source)
 
+        tm = None
+        if args.temps:
+            try:
+                tm = TempMonitor.connect(args.endpoint, args.temp_sensors,
+                                         csv_path=args.temp_csv, period=args.temp_period)
+            except SensorMapError as exc:
+                sys.exit(f"error: --temps: {exc}")
+            stack.callback(tm.stop)
+            if tm.wait_first(timeout=15.0):
+                print("  temperatures: " + ", ".join(
+                    f"{n} {r.value:.1f}" if r.ok else f"{n} BAD"
+                    for n, r in tm.latest().items()) + " degC")
+            else:
+                print("  temperatures: no reading yet (see the summary at the end)")
+
+        def mark(text):
+            if tm:
+                tm.mark(text)
+
         # The endpoint being open is not the crate answering, and the crate
         # answering is not the crate being ready. A crate that has just been
         # power-cycled boots into PRE-OPERATIONAL and the server only drives
@@ -1208,6 +1238,7 @@ def main():
 
         data = {"do_checks": [], "off": None, "on": None}
 
+        mark("as found")
         print("\n  [1/4] measuring as found ...")
         data["word_as_found"] = crate.do_word()
         # First scan gets a longer budget: the TPDO3 cache is empty until the
@@ -1221,6 +1252,7 @@ def main():
 
         data["settle"], data["moving"] = {}, {}
         if not args.skip_switch_test:
+            mark("all branches OFF")
             want_w, got = switch_all(crate, False, args)
             data["do_checks"].append((want_w, got))
             data["off"], how, ns, secs, moving = scan_until_stable(
@@ -1240,6 +1272,7 @@ def main():
                 print(f"      rails still up: {n_up}"
                       + ("  <- these did not switch off" if n_up else "  (all off)"))
 
+            mark("all branches ON")
             want_w, got = switch_all(crate, True, args)
             data["do_checks"].append((want_w, got))
             data["word_on_state"] = got     # what actually latched, not what we asked
@@ -1264,6 +1297,7 @@ def main():
             data["on"] = data["baseline"]
             data["word_on_state"] = data["word_as_found"]
 
+        mark("repeat scans")
         print(f"  [4/4] {args.samples} repeat scans {args.sample_interval:.0f}s "
               f"apart for mean and variance, "
               f"~{args.samples * args.sample_interval:.0f}s ...")
@@ -1293,6 +1327,17 @@ def main():
         if args.verbose:
             report_verbose(res, data, stats, args)
         nfail, nunknown = report(res, data, args)
+
+        if tm:
+            mark("end of scan")
+            print("\n" + tm.summary_text())
+            data["temperatures"] = tm.to_dict()
+            if tm.tripped.is_set():
+                nfail += 1
+                print("  FAULT: a temperature passed its ALARM limit during the scan")
+            if not data["temperatures"]["samples"]:
+                nunknown += 1
+                print("  COULD NOT JUDGE: no temperature was read (is TEMP_n in the server config?)")
 
         if args.restore_as_found and not args.skip_switch_test:
             crate.write_word(data["word_as_found"])
@@ -1355,6 +1400,7 @@ def write_json(path, data, stats, res, args, server):
                    for k in ("baseline", "off", "on")},
         "statistics": {str(b): {k: stat_values(stats[b][k])
                                 for k, _, _ in QUANTITIES} for b in range(16)},
+        "temperatures": data.get("temperatures"),
         "slots": res["slots"], "populated": res["populated"],
         "modules": {str(s): m for s, m in res["modules"].items()},
         "faults": res["faults"],

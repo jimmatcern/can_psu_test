@@ -201,8 +201,9 @@ def check_against_config(smap, config_text):
 
 
 # -------------------------------------------------------------------- reading
-# value in degC (None when Bad), ok, the server's SourceTimestamp (datetime or None)
-Reading = namedtuple("Reading", "name value ok ts")
+# value in degC (None when Bad), ok, the server's SourceTimestamp (datetime or None),
+# and the OPC-UA status name when the reader knows it ("Good", "BadNodeIdUnknown", ...)
+Reading = namedtuple("Reading", "name value ok ts status", defaults=(None,))
 
 
 class OpcUaReader:
@@ -236,7 +237,7 @@ class OpcUaReader:
             ok = dv.StatusCode is None or dv.StatusCode.is_good()
             val = dv.Value.Value if (ok and dv.Value is not None) else None
             out.append(Reading(name, None if val is None else float(val), ok and val is not None,
-                               dv.SourceTimestamp))
+                               dv.SourceTimestamp, getattr(dv.StatusCode, "name", None)))
         return out
 
     def close(self):
@@ -367,7 +368,13 @@ class TempMonitor:
                     fresh = True
                     self._last_ts[r.name] = r.ts
                 if not r.ok:
-                    self._error("%s: Bad (no valid ADC reading)" % r.name)
+                    if r.status == "BadNodeIdUnknown":
+                        self._error("%s: not in the OPC-UA server's address space - the server was not "
+                                    "restarted after the sensors were renamed (elmb-config apply-sensors "
+                                    "-> elmbpsu-server restart)" % r.name)
+                    else:
+                        self._error("%s: Bad%s (no valid ADC reading)"
+                                    % (r.name, " (%s)" % r.status if r.status else ""))
             if fresh:
                 self._last_change = now
                 self._append(now, "", {r.name: r.value for r in readings})

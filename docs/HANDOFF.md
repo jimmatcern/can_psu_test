@@ -43,8 +43,9 @@ ELMB, write a **custom OPC-UA client** to replace WinCC OA, and produce a correc
 | `tests/can_diag.py` | verified both ways: detected a live server, correctly rejected sshd/cups/postfix |
 | `tests/crate_scan.py` | **verified against the real crate** — switching and sensor verdicts confirmed there. Occupancy called an **empty** slot populated on 2026-08-27; fixed, see below |
 | the crate | answers, switches, and reports sensible voltages and currents. Checked, and not the suspect for module-level faults. |
-| `lib/elmb_tools.py`, `lib/elmb_config.py` | **verified on real hardware 2026-12-17** (three ELMBs, see §5); simulated cases in `tests/selftest.py`, 101 checks |
+| `lib/elmb_tools.py`, `lib/elmb_config.py` | **verified on real hardware 2026-12-17** (three ELMBs, see §5); simulated cases in `tests/selftest.py` |
 | temperature read-out (`TEMP_1..4`) | **working** on node 34, 21.7–22.6 °C, live through the server — [TEMPERATURE.md](TEMPERATURE.md) |
+| `lib/elmbpsu_temp.py`, `config/temperature-sensors.xml`, `elmb-config apply-sensors`, `crate_scan --temps` | **verified on the real server 2026-12-17** (read, log, a read-only crate scan with `--temps`); logic and a test OPC-UA server in `tests/selftest.py`. Sensor labels are placeholders and the 45/60 °C limits are generic — [TEMPERATURE.md](TEMPERATURE.md) §7 |
 
 ---
 

@@ -537,3 +537,13 @@ ELMBio firmware is necessary for having the lost-RTR firmware bug fixed". Both w
 four ASCII characters, little-endian; the serial number is too (`0x3100`).
 Seen: PSU control ELMB MA43.0003; temperature ELMBs MA44.0005 (two) and MA44.0006 (one).
 
+
+**What the server can label.** `CalculatedVariable` has only `name`, `value`, `status`
+(quasar `CalculatedVariables/`; the `description` config entry in the design belongs to
+`SdoValidator`). The published variables answer `BadAttributeIdInvalid` to a Description
+read, so `name` — the OPC-UA string node id — is the only label. Calculated variables are
+top-level objects in namespace `OPCUASERVER`, the value is a Double in the formula's unit
+(degC), the status is Good only while the formula given in `status` holds
+(`adcFlag<128`), and the SourceTimestamp is that of the last channel frame. Sensor labels,
+locations and limits therefore live in `config/temperature-sensors.xml`
+([TEMPERATURE.md](TEMPERATURE.md) §7).

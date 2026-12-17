@@ -256,3 +256,11 @@ Good sensors read ~28 mV at room temperature, steady; `TEMP_1`..`TEMP_4` appear 
 the server. Failure signatures and the procedure in full:
 [TEMPERATURE.md](TEMPERATURE.md).
 
+Read and log them (with labels and alarm limits from `config/temperature-sensors.xml`),
+also during the crate scan:
+
+```bash
+elmbpsu-temp read
+elmbpsu-cratescan --use-running-server --temps --temp-csv scan_temps.csv
+```
+

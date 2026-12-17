@@ -13,7 +13,7 @@ Reverse-engineered from `ElmbPsuIntroduction.pdf`, `fwElmbPSU/`, `fwElmb/` and
 | **Protocol, mappings, server behaviour** | [docs/REFERENCE.md](docs/REFERENCE.md) |
 | **This crate, this machine, what is open** | [docs/HANDOFF.md](docs/HANDOFF.md) |
 | **Which parameters to change** | [config/README.md](config/README.md) |
-| **Temperature ELMBs; find and check any ELMB** | [docs/TEMPERATURE.md](docs/TEMPERATURE.md) — §8 below is the short version |
+| **Temperature ELMBs; find and check any ELMB; monitor temperatures during a test** | [docs/TEMPERATURE.md](docs/TEMPERATURE.md) — §8 below is the short version |
 
 ## Layout
 
@@ -25,9 +25,10 @@ lib/elmbpsu_opcua.py      OPC-UA client — the fwElmbPSU replacement
 lib/elmbpsu_server.py     start/stop the CanOpenOpcUa server itself
 lib/elmb_tools.py         any ELMB: find, identify by serial, check firmware and ADC set-up,
                           read all 64 channels, decode emergencies, NTC temperatures
-lib/elmb_config.py        add / move a temperature ELMB node in the server config
+lib/elmb_config.py        add / move a temperature ELMB node in the server config; apply the sensor map
+lib/elmbpsu_temp.py       temperature monitor: sensor map, TempMonitor for tests, elmbpsu-temp CLI
 tests/can_diag.py         read-only pre-flight: OPC-UA servers, CAN ports, who owns what
-tests/selftest.py         offline verification against simulated ELMBs, 101 checks
+tests/selftest.py         offline verification against simulated ELMBs and a test OPC-UA server, 146 checks
 tests/smoke_test.py       start server, scan bus, ping, stop server
 tests/crate_scan.py       full sweep: occupancy, switching, sensor health
 docs/                     QUICKSTART, REFERENCE, HANDOFF, TEMPERATURE
@@ -57,9 +58,10 @@ workspace. Activating the venv puts the tools on `PATH`:
 | `elmbpsu-opcua` | `lib/elmbpsu_opcua.py` | `elmbpsu-smoketest` | `tests/smoke_test.py` |
 | | | `elmbpsu-cratescan` | `tests/crate_scan.py` |
 | `elmb-probe` | `lib/elmb_tools.py` | `elmb-config` | `lib/elmb_config.py` |
+| `elmbpsu-temp` | `lib/elmbpsu_temp.py` | | |
 
-`can_diag.py`, `elmbpsu_can.py`, `elmb_tools.py` and `elmb_config.py` are
-stdlib-only and also run by path with no venv. Everything else needs `asyncua` or imports `lib/` by name.
+`can_diag.py`, `elmbpsu_can.py`, `elmb_tools.py`, `elmb_config.py` and `elmbpsu_temp.py` are
+stdlib-only (`elmbpsu_temp` imports `asyncua` when it connects) and also run by path with no venv. Everything else needs `asyncua` or imports `lib/` by name.
 
 Flags: `--check` verifies without building, `--no-venv` skips the venv,
 `--dest ..` puts the reference repos beside the repo, `--submodules` inits
@@ -273,3 +275,27 @@ is configured on the port (`--force` to override), and a node it starts is alway
 put back to PRE-OPERATIONAL. The circuit, the failure signatures and the lessons
 from the 2026-12-17 bench session — three ELMBs, three different outcomes — are in
 [docs/TEMPERATURE.md](docs/TEMPERATURE.md).
+
+### Monitoring the temperatures (while the PSU test runs)
+
+Once the temperature ELMB is in the server config, the server publishes `TEMP_1..4`
+and `elmbpsu_temp.py` reads them. Sensor **labels and limits** live in
+[config/temperature-sensors.xml](config/temperature-sensors.xml) — the server's
+`CalculatedVariable` only carries a name — and `elmb-config apply-sensors` keeps the
+server config in step with it:
+
+```bash
+elmbpsu-temp read                                   # now, with labels; exit 1 on Bad / over the alarm limit
+elmbpsu-temp log --csv run.csv                      # until Ctrl-C
+elmbpsu-cratescan --use-running-server --temps --temp-csv t.csv --json scan.json   # temperatures with the scan
+```
+
+```python
+from elmbpsu_temp import TempMonitor
+with TempMonitor.connect(endpoint, csv_path="run.csv") as tm:
+    tm.mark("all branches ON")          # labelled row for correlating with test steps
+    ...                                 # the PSU test; tm.tripped is set if an alarm limit is crossed
+print(tm.summary_text())
+```
+
+Details, the label question and limits: [docs/TEMPERATURE.md](docs/TEMPERATURE.md) §7.

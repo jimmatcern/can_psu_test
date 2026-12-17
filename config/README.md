@@ -63,6 +63,22 @@ duplicate node id on one bus, an existing name, or XML that no longer parses.
 Restart the server afterwards. Confirm the id with `elmb-probe find` — it changes
 when the ELMB is swapped, and the **serial** tells you which unit you have.
 
+### Sensor labels: `temperature-sensors.xml`
+
+The server config can only name a sensor (`CalculatedVariable/@name`, which becomes the
+OPC-UA node id); it has no description field. `temperature-sensors.xml` carries the rest
+— label, location, warn/alarm limits, which ELMB channel — and is the source for the
+calculated variables:
+
+```bash
+elmb-config apply-sensors --dry-run    # then without --dry-run; restart the server if a name or channel changed
+elmbpsu-temp sensors                   # the map, and whether it matches config-elmbpsu.xml
+```
+
+Edit the names/channels there, not in the calculated variables. Labels, locations and
+limits are read only by `lib/elmbpsu_temp.py`; changing them needs no server restart.
+[docs/TEMPERATURE.md](../docs/TEMPERATURE.md) §7.
+
 | what | where | default |
 |---|---|---|
 | node id | `Node/@id` | from `elmb-probe find` |

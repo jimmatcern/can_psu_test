@@ -14,6 +14,7 @@ session needed; the failure signatures in §4 are what it actually produced.
 | `elmb-probe` ([lib/elmb_tools.py](../lib/elmb_tools.py)) | find ELMBs, identify by serial, check firmware and ADC set-up, read all 64 channels, decode emergencies, convert NTC readings | stdlib only |
 | `elmb-config` ([lib/elmb_config.py](../lib/elmb_config.py)) | add a temperature node and its `TEMP_n` variables to the server config, change a node id or port | stdlib only |
 | `elmbpsu-server` | start/stop the OPC-UA server (works as root without `sudo`) | venv |
+| `elmbpsu-temp` ([lib/elmbpsu_temp.py](../lib/elmbpsu_temp.py)) | **monitor** the temperatures through the server: sensor labels, CSV log, limits, `TempMonitor` for tests — §7 | server running; `asyncua` |
 
 Run `source .venv/bin/activate` first. `elmb-probe ... -h` lists every option;
 `--json` gives machine-readable output.
@@ -87,7 +88,8 @@ elmbpsu-server --log-file /tmp/server.log start --wait-ready     # as root; sudo
 
 `TEMP_1`..`TEMP_4` are top-level objects in the server's address space (each is
 itself a Variable, not a folder). Read them with any OPC-UA client; their value is
-°C and their quality is Good only while `adcFlag < 128`.
+°C and their quality is Good only while `adcFlag < 128`. To name, label and log them,
+see §7.
 
 **Moving the ELMB** to another port or id changes nothing else:
 `elmb-config set-port --bus psuCtrlBus --port can15`, `elmb-config set-id --node tempElmb --id 17`,
@@ -203,3 +205,116 @@ print([round(ntc_temperature_c(st[c]["mean_uv"]), 2) for c in range(4)])
 `tests/selftest.py` exercises all of it against simulated ELMBs — healthy, no
 excitation, ADC fault, split sweeps, Ctrl-C — so the tools can be checked
 without hardware.
+
+
+---
+
+## 7. Monitoring temperatures during a test
+
+The server (not `elmb-probe`) is the right reader once the ELMB is configured: it
+shares the bus with the PSU crate, so a test can log temperatures while it switches
+branches without a second CANopen master, and the same session can serve both.
+`elmb-probe adc` is for bring-up and fault-finding, with the server stopped.
+
+```
+ temperature-sensors.xml ──elmb-config apply-sensors──▶ config-elmbpsu.xml ──▶ CanOpenOpcUa ──▶ TEMP_1..4 (OPC-UA)
+   names, channels, labels,                               (calculated variables)                       │
+   locations, warn/alarm limits ────────────────────────────────────────────────▶ elmbpsu_temp.py ◀────┘
+```
+
+### Labels: what the server can and cannot carry
+
+`CalculatedVariable` has three attributes — `name`, `value`, `status` — and nothing
+else; the published variables have no Description either (reading it returns
+`BadAttributeIdInvalid`). So the **name is the only label the server config
+supports**: it is the OPC-UA node id (`ns=2;s=<name>`), so a client sees
+`RACK_INLET` instead of `TEMP_1` if you rename it. Anything richer — a label, a
+location, limits — lives in the sensor map
+[config/temperature-sensors.xml](../config/temperature-sensors.xml), which
+`elmbpsu_temp` joins to the live values by name:
+
+```xml
+<temperatureSensors version="1">
+  <elmb bus="psuCtrlBus" node="tempElmb" serial="B154"/>     <!-- names from config-elmbpsu.xml -->
+  <ntc seriesOhm="1000000" vref="2.5"/>
+  <sensor name="TEMP_1" channel="0" label="NTC 1" location="" warn="45" alarm="60"/>
+  ...
+```
+
+A name must be letters, digits and `_` (it is also a formula token); channels and names
+are unique. The shipped labels are **placeholders** — nobody has written down where
+the four NTCs are mounted. After editing the map:
+
+```bash
+elmb-config apply-sensors --dry-run     # shows the diff of config-elmbpsu.xml
+elmb-config apply-sensors               # then restart the server if a NAME or CHANNEL changed
+elmbpsu-temp sensors                    # lists the map and says whether it matches the server config
+```
+
+`apply-sensors` rewrites only the calculated variables of that ELMB (the lab's formula,
+the map's names/channels/circuit) and is idempotent. A label, location or limit change
+needs no server restart — the server never sees them.
+
+### The command line
+
+```bash
+elmbpsu-temp read                  # one reading of every sensor; exit 1 if any is Bad or past its alarm limit
+elmbpsu-temp log --csv run.csv     # sample until Ctrl-C (or --duration S), print changes, CSV, summary
+```
+
+Both talk to `opc.tcp://<hostname>:48012` (`--endpoint`). `log` prints a row when the ELMB
+delivers a fresh sweep, which is every `syncIntervalMs` (10 s here) — sampling faster
+only repeats the cache.
+
+### Next to a test (the library)
+
+```python
+from elmbpsu_temp import TempMonitor
+
+with TempMonitor.connect(endpoint, csv_path="run.csv") as tm:   # sensors: config/temperature-sensors.xml
+    tm.mark("all branches ON")          # a labelled row in the CSV, to correlate with test steps
+    switch_everything_on()
+    ...
+    if tm.tripped.is_set():             # an ALARM limit was crossed: stop the test
+        abort()
+print(tm.summary_text())                # first / last / min / max / rise per sensor, alarms, problems
+report["temperatures"] = tm.to_dict()   # JSON-friendly: stats, alarms, marks, errors
+```
+
+| | |
+|---|---|
+| `TempMonitor.connect(endpoint, sensors=None, client=None, required=False, period=2, csv_path=None, on_alarm=None)` | starts a background sampler; `client=` reuses a connected asyncua sync `Client` |
+| `tm.mark(text)` | labelled row, carrying the last values |
+| `tm.latest()` | `{name: Reading(name, value, ok, ts)}`; `value` is degC, `None` when Bad |
+| `tm.tripped` / `tm.warned` | `threading.Event`s set when an alarm / warn limit is first crossed (re-armed 1 °C below it) |
+| `tm.stats()`, `tm.summary_text()`, `tm.to_dict()` | for the report |
+| `tm.errors` | `[(time, text)]`: Bad sensor, server unreachable, no new data for 60 s |
+
+The monitor never raises into the test: an unreachable server or a Bad sensor lands
+in `tm.errors` and the sampler keeps retrying (reconnecting on its own). Pass
+`required=True` to raise at start instead, if a test must not run blind.
+
+### With the crate scan
+
+```bash
+elmbpsu-cratescan --use-running-server --temps --temp-csv scan_temps.csv --json scan.json
+```
+
+`--temps` starts a monitor on the same server, marks each step (`as found`, `all
+branches OFF`, `all branches ON`, `repeat scans`, `end of scan`), prints the summary
+after the report and stores it under `temperatures` in `--json`. An **alarm** limit
+counts as a fault (exit 1); no temperature at all counts as "could not judge" (exit 2).
+`--temp-sensors FILE` and `--temp-period S` select another map and rate.
+
+### Limits of this
+
+- Only the server path: `elmb-probe adc` needs the bus to itself, so it cannot run
+  alongside a monitor. Direct CAN reads for a temperature log would mean a second
+  master — do not.
+- Source timestamps are per channel (the ELMB sends one frame per channel, ~90 ms
+  apart), so a poll can land between two channels of one sweep and log a row with
+  partly old values. `stats()` is not distorted, but `samples` counts rows, not sweeps.
+- With `syncIntervalMs` 10 s, one ADC sweep (~12 s) is longer than the SYNC gap.
+  For slow temperature drift this does not matter; do not read it as a 10 s time resolution.
+- Warn/alarm limits (45/60 °C) are generic placeholders, not derived from the PSU's
+  specification. Set them per location.

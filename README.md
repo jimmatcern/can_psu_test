@@ -343,6 +343,7 @@ elmbpsu-temp read                                   # now, with labels; exit 1 o
 elmbpsu-temp log --csv run.csv                      # until Ctrl-C
 elmbpsu-cratescan --use-running-server --temps --temp-csv t.csv --json scan.json   # temperatures with the scan
 elmbpsu-web                                         # live plot at http://<host>:8080/ + CSV in data/temps-<time>.csv
+./elmbpsu-web.sh start | stop | restart | status | log [-f]   # the same, in the background (no root, survives logout)
 ```
 
 `elmbpsu-web` ([lib/elmbpsu_web.py](lib/elmbpsu_web.py)) is a standard-library HTTP server

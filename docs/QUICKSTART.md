@@ -50,7 +50,9 @@ Required for `elmbpsu-can`, which never touches link config. From Python:
 scan (step 4) reports a different node — [../config/README.md](../config/README.md)
 lists everything worth changing.
 
-**It must run with privileges**, and `DontConfigure` is not a way out — without
+**It must run with privileges** (as root it needs no `sudo`: `elmbpsu-server`, the smoke
+test and the crate scan detect that — useful where `sudo` has no terminal to ask on), and
+`DontConfigure` is not a way out — without
 them the CAN device never opens, every frame fails `UNKNOWN_SEND_ERROR`, and
 **the OPC-UA endpoint still opens, which makes it easy to miss**
 ([REFERENCE.md](REFERENCE.md) §6). `--opcua_backend_config` is likewise **not
@@ -119,6 +121,9 @@ and probe every node id directly:
 ```bash
 elmbpsu-can --iface can13 scan
 ```
+
+`elmb-probe find --ifaces can13` does the same scan and also prints each node's
+firmware and **serial number** — use it when the ELMB has been swapped or moved.
 
 **Do not run `elmbpsu-can` commands other than `scan` and `dump` while the
 server is running** — two CANopen masters on one node will confuse each other.
@@ -236,3 +241,18 @@ If a switch reports `READ-BACK MISMATCH`, or `mon` shows 0 V while the state
 says ON, work down the ladder in [../README.md](../README.md) §6. The first
 entry — read-back `0x0000` when you asked for one branch — is the RPDO cache
 trap, not a hardware fault.
+
+---
+
+### A temperature ELMB on the same bus
+
+```bash
+elmb-probe find --ifaces can13                           # id + serial of every node
+elmb-probe --iface can13 --node 34 adc --expect 0-3      # needs the OPC-UA server stopped
+elmb-config add-temp --node tempElmb --id 34 --channels 0-3 && elmbpsu-server start --wait-ready
+```
+
+Good sensors read ~28 mV at room temperature, steady; `TEMP_1`..`TEMP_4` appear in
+the server. Failure signatures and the procedure in full:
+[TEMPERATURE.md](TEMPERATURE.md).
+

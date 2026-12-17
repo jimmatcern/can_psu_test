@@ -481,7 +481,59 @@ report says so: it counts bit-identical consecutive readings and names the
 <bus>.<node>.stateAsText
 <bus>.<node>.aisdo.aisdo_0 .. 63
 <bus>.<node>.TPDO3.ch0.value / .adcFlag
+TEMP_1 .. TEMP_4                       Double, degC  (top level; temperature ELMBs only)
 ```
 
 with `<bus>` = `Bus/@name` and `<node>` = `Node/@name` from
 [../config/config-elmbpsu.xml](../config/config-elmbpsu.xml).
+
+---
+
+## 8. ELMB analog set-up, emergency frames and NTC read-out
+
+Verified on three ELMBs on 2026-12-17; the lab files named are on the host under
+`/opt/labTempMonitor/bin/` and in `CanOpenOpcUa/bin/`.
+
+**TPDO3 carries the ADC.** One CAN frame per channel, COB-ID `0x380 + node`:
+byte 0 = channel (0–63), byte 1 = `adcFlag`, bytes 2–5 = signed little-endian
+microvolts. A SYNC makes the node send all 64. Needs `0x1802:2` (transmission type)
+= 1 and `0x1A02:0` mapped entries ≠ 0; `0x1802:1` is the COB-ID (`0x3A2` for node 34).
+Source: `CANopen_def_STDELMB_AI_TPDO3.xmle` (`assertSyncTransmission`).
+
+**ADC registers `0x2100:n`:** 1 = channel count, 2 = conversion rate, 3 = range,
+4 = mode. The lab's validators (`CIC_TurbineCard_ConfigValidator.xmle`) pin
+`mode == 0` as bipolar, `range == 4` as the 5 V range and `rate == 0` as 15 Hz.
+`mode` = 1 as unipolar is **inferred** (the PSU ELMB and one temperature ELMB read 1).
+`mode` only changes the conversion: node 17 had mode 0 and sent no data because of an
+ADC fault, not because of the mode.
+
+**`adcFlag`:** the lab's calculated variables accept a value when `adcFlag < 128`, so
+bit 7 is "do not trust". 9 is a normally converting channel; 137 (= 128 + 9) came with
+zero readings.
+
+**Emergency frame** (COB-ID `0x80 + node`, 8 bytes): error code (2, little-endian),
+error register (1), 5 manufacturer bytes. `00 50 90 01 00 00 00 80` = code `0x5000`,
+register `0x90`, manufacturer `01 00 00 00 80`. `fwElmb/scripts/libs/fwElmb/fwElmb.ctl`
+`fwElmb_monitorElmbEMCbk()` (≈ line 2296) reads **`0x5000` with first manufacturer byte
+`0x01`** as an analog-input fault and marks every AI channel from the number in the
+*second* manufacturer byte upwards invalid. Here that byte was 0, so all of them — and
+the ELMB sent no TPDO3 at all. The meaning of the other bytes is not documented in what
+we hold.
+
+**NTC read-out** (lab `config.xml`, `LAB_TEMP_1/2`): NTC in series with 1 MΩ from 2.5 V,
+ADC across the NTC, `R = 1e6·V/(2.5−V)`, Steinhart–Hart `A = 1.129241e-3`,
+`B = 2.341077e-4`, `C = 8.775468e-8`. About 28 mV at 11.5 kΩ (22 °C), 25 mV at 10 kΩ,
+79 mV at 0 °C. `elmb-probe ntc` evaluates it; `lib/elmb_config.py` generates the same
+formula text, byte for byte (checked in `tests/selftest.py`).
+
+**On-request analog reads (`0x2404`) are not a substitute for TPDO3.** On a temperature
+ELMB they returned identical values on several channels and 5.6 V on an open one while
+TPDO3 showed 0.15 mV and a few tens of mV; through the server they return `Bad` on the
+PSU ELMB (§6). Use TPDO3.
+
+**Firmware.** `STDELMB_FOUNDATIONS.xmle` (`assertFirmwareVersionMA446`) requires
+`swVersion == 875839821` ("MA44") and `swMinorVersion == 909127728` ("0006"): "MA446
+ELMBio firmware is necessary for having the lost-RTR firmware bug fixed". Both words are
+four ASCII characters, little-endian; the serial number is too (`0x3100`).
+Seen: PSU control ELMB MA43.0003; temperature ELMBs MA44.0005 (two) and MA44.0006 (one).
+

@@ -43,6 +43,35 @@ give a private copy `CAP_NET_ADMIN`. Full explanation in
 Other bus providers: for an AnaGate set `provider="an"` and put the AnaGate
 address in `port`. `provider="sock"` is SocketCAN.
 
+## Temperature ELMB nodes — edit with `elmb-config`
+
+A temperature ELMB (4 NTCs on ADC channels 0–3) is a second `<Node>` on the same
+bus, plus one `CalculatedVariable` per sensor — about 60 generated lines. Do not
+hand-edit them; `lib/elmb_config.py` (`elmb-config`) writes them from the lab's own
+definitions and keeps every comment in the file:
+
+```bash
+elmb-config show                                              # buses, nodes, calculated variables
+elmb-config add-temp --node tempElmb --id 34 --channels 0-3   # --replace to regenerate
+elmb-config add-temp ... --bus tempBus --port can15           # on its own bus / another port
+elmb-config set-id   --node tempElmb --id 17                  # after swapping the ELMB
+elmb-config set-port --bus psuCtrlBus --port can13            # after moving it
+```
+
+Every command takes `--dry-run` (prints the diff, writes nothing) and refuses a
+duplicate node id on one bus, an existing name, or XML that no longer parses.
+Restart the server afterwards. Confirm the id with `elmb-probe find` — it changes
+when the ELMB is swapped, and the **serial** tells you which unit you have.
+
+| what | where | default |
+|---|---|---|
+| node id | `Node/@id` | from `elmb-probe find` |
+| series resistor in the NTC divider | `--series-ohm` | 1 MΩ (the lab's); the formula text carries it |
+| sensor channels | `--channels` | 0–3 → `TEMP_1`..`TEMP_4` |
+
+`TEMP_n` appear as top-level objects in the address space; each is itself a
+Variable, in °C, Good only while `adcFlag < 128`.
+
 ## `ServerConfig-elmbpsu.xml` — the OPC-UA endpoint
 
 A copy of `/opt/labTempMonitor/bin/ServerConfig.xml` with **one line changed**:

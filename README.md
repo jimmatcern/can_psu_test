@@ -13,6 +13,7 @@ Reverse-engineered from `ElmbPsuIntroduction.pdf`, `fwElmbPSU/`, `fwElmb/` and
 | **Protocol, mappings, server behaviour** | [docs/REFERENCE.md](docs/REFERENCE.md) |
 | **This crate, this machine, what is open** | [docs/HANDOFF.md](docs/HANDOFF.md) |
 | **Which parameters to change** | [config/README.md](config/README.md) |
+| **Temperature ELMBs; find and check any ELMB** | [docs/TEMPERATURE.md](docs/TEMPERATURE.md) — §8 below is the short version |
 
 ## Layout
 
@@ -22,11 +23,14 @@ config/                   the two CanOpenOpcUa XML files + what to change in the
 lib/elmbpsu_can.py        SocketCAN control/diagnosis tool, zero dependencies
 lib/elmbpsu_opcua.py      OPC-UA client — the fwElmbPSU replacement
 lib/elmbpsu_server.py     start/stop the CanOpenOpcUa server itself
+lib/elmb_tools.py         any ELMB: find, identify by serial, check firmware and ADC set-up,
+                          read all 64 channels, decode emergencies, NTC temperatures
+lib/elmb_config.py        add / move a temperature ELMB node in the server config
 tests/can_diag.py         read-only pre-flight: OPC-UA servers, CAN ports, who owns what
-tests/selftest.py         offline verification against a simulated ELMB, 37 checks
+tests/selftest.py         offline verification against simulated ELMBs, 101 checks
 tests/smoke_test.py       start server, scan bus, ping, stop server
 tests/crate_scan.py       full sweep: occupancy, switching, sensor health
-docs/                     QUICKSTART, REFERENCE, HANDOFF
+docs/                     QUICKSTART, REFERENCE, HANDOFF, TEMPERATURE
 ```
 
 `CanOpenOpcUa/`, `fwElmb/` and `fwElmbPSU/` appear at the root after setup —
@@ -52,9 +56,10 @@ workspace. Activating the venv puts the tools on `PATH`:
 | `elmbpsu-can` | `lib/elmbpsu_can.py` | `elmbpsu-selftest` | `tests/selftest.py` |
 | `elmbpsu-opcua` | `lib/elmbpsu_opcua.py` | `elmbpsu-smoketest` | `tests/smoke_test.py` |
 | | | `elmbpsu-cratescan` | `tests/crate_scan.py` |
+| `elmb-probe` | `lib/elmb_tools.py` | `elmb-config` | `lib/elmb_config.py` |
 
-`can_diag.py` and `elmbpsu_can.py` are stdlib-only and also run by path with no
-venv. Everything else needs `asyncua` or imports `lib/` by name.
+`can_diag.py`, `elmbpsu_can.py`, `elmb_tools.py` and `elmb_config.py` are
+stdlib-only and also run by path with no venv. Everything else needs `asyncua` or imports `lib/` by name.
 
 Flags: `--check` verifies without building, `--no-venv` skips the venv,
 `--dest ..` puts the reference repos beside the repo, `--submodules` inits
@@ -81,6 +86,11 @@ you can read their `/proc`.
 This host has four **SysTec Multiport CAN-to-USB** boxes, `can8`…`can15`.
 **`can9` runs a production lab temperature monitor — never touch it.** The crate
 is on `can13`. Do not assume that is still true; that is what the script is for.
+
+As a backstop, **every tool in this repo refuses to open or reconfigure a protected
+port** (`can9` by default; `CAN_PSU_PROTECTED="can9,..."` changes the list), so a
+mistyped `--iface` cannot make you a second master on the lab's bus. A port can also
+come back **DOWN** between sessions — check `ip -br link` rather than assuming.
 
 Bring a free port up at the ELMB PSU default bitrate:
 
@@ -165,6 +175,11 @@ sudo /opt/labTempMonitor/bin/CanOpenOpcUa \
     --opcua_backend_config $CAN_PSU_CONFIG/ServerConfig-elmbpsu.xml
 ```
 
+No terminal for `sudo` (a script, an agent, `ssh` without a tty)? Run the wrapper as
+root instead: `elmbpsu-server`, `elmbpsu-smoketest` and `elmbpsu-cratescan` skip
+`sudo` when already root and detach the server properly. Start it with the
+**absolute** binary path as above — that is how the wrappers find the pid.
+
 Use `/opt/labTempMonitor/`, the tagged `v0.10.1` the lab actually runs;
 `/opt/CanOpenOpcUa/bin/` is a newer `-dirty` pipeline build. Both flags are
 mandatory and **the server needs privileges** — full explanation of both traps
@@ -235,3 +250,26 @@ elmbpsu-can --iface can13 --node 57 outmask 0xFF 0xFF --store   # 0x1010:01 <- "
 
 `doInitHigh` (0x2300) governs the power-up state; read it with `status` before
 and after. On this crate it is already `0x01`.
+
+## 8. Other ELMBs: temperature read-out, and finding what is on the bus
+
+The same bus can carry temperature ELMBs (4 NTC thermistors on ADC channels 0–3,
+as in the lab's own monitor). `elmb-probe` and `elmb-config` are generic — they
+work on any ELMB, not just the PSU control one:
+
+```bash
+elmb-probe find --ifaces can13                         # nodes, firmware, SERIAL (which unit is it?)
+elmb-probe --iface can13 --node 34 info                # lab-firmware check, ADC / TPDO3 set-up
+elmb-probe --iface can13 --node 34 adc --expect 0-3    # all 64 channels, verdict, temperatures
+elmb-probe ntc --ohm 11500                             # predict the ADC reading for a sensor you metered
+elmb-config add-temp --node tempElmb --id 34 --channels 0-3   # server config + TEMP_1..4 variables
+elmb-config set-id --node tempElmb --id 17                    # after swapping the ELMB
+```
+
+A working sensor reads **~28 mV** (11.5 kΩ, ~22 °C) and stays put; an open input
+floats at 10–100 mV and drifts; a sensor held at ~0 V means no excitation reaches
+it. Anything that talks SDO or starts a node refuses while a CanOpenOpcUa server
+is configured on the port (`--force` to override), and a node it starts is always
+put back to PRE-OPERATIONAL. The circuit, the failure signatures and the lessons
+from the 2026-12-17 bench session — three ELMBs, three different outcomes — are in
+[docs/TEMPERATURE.md](docs/TEMPERATURE.md).

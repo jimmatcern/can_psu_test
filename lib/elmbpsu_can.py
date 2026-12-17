@@ -37,6 +37,7 @@ framework sources that setup.sh clones into the repository root
 """
 
 import argparse
+import os
 import re
 import socket
 import struct
@@ -206,6 +207,31 @@ def _print_link_summary(iface, info):
               "check bitrate, wiring and the 120 ohm terminators ***")
 
 
+# ------------------------------------------------------------ protected ports
+# A shared machine has CAN ports that belong to somebody else's production
+# system (here: can9, the lab temperature monitor). Opening one as a second
+# CANopen master collides with theirs on SDO and can switch things under them,
+# so every tool in this repo refuses to open or reconfigure a protected port.
+# Override the list with CAN_PSU_PROTECTED="can9,can4" (comma separated); an
+# empty value disables the guard. The guard lives in CanBus and bring_up_can so
+# it covers every command, including ones written later.
+PROTECTED_DEFAULT = "can9"
+
+
+def protected_ifaces():
+    raw = os.environ.get("CAN_PSU_PROTECTED", PROTECTED_DEFAULT)
+    return {x.strip() for x in raw.split(",") if x.strip()}
+
+
+def refuse_if_protected(iface):
+    name = iface if str(iface).startswith(("can", "vcan")) else "can%s" % iface
+    if name in protected_ifaces():
+        sys.exit("error: %s is a PROTECTED port (CAN_PSU_PROTECTED=%s) - it belongs to "
+                 "another system on this machine, so no tool here will open or "
+                 "reconfigure it.\n       run ./tests/can_diag.py to see which ports "
+                 "are free." % (name, ",".join(sorted(protected_ifaces()))))
+
+
 def bring_up_can(iface, bitrate=125000, use_sudo=True, verbose=True):
     """Bring a SocketCAN interface up at the given bitrate: down, reconfigure,
     up, then read back and report its state -- the four commands in
@@ -225,6 +251,7 @@ def bring_up_can(iface, bitrate=125000, use_sudo=True, verbose=True):
     dict, for the caller to act on.
     """
     iface = _normalize_iface(iface)
+    refuse_if_protected(iface)
     sudo = ["sudo"] if use_sudo else []
     if verbose:
         print(f"bringing up {iface} at {bitrate} bit/s ...")
@@ -244,6 +271,7 @@ def bring_up_can(iface, bitrate=125000, use_sudo=True, verbose=True):
 
 class CanBus:
     def __init__(self, iface, timeout=1.0, verbose=False):
+        refuse_if_protected(iface)
         self.iface = iface
         self.verbose = verbose
         try:

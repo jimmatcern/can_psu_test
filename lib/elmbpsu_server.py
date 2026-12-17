@@ -47,7 +47,7 @@ class OpcUaServer:
     """Handle to one CanOpenOpcUa instance, identified by its --config_file."""
 
     def __init__(self, config_file=None, opcua_backend_config=None,
-                 binary=DEFAULT_BINARY, extra_args=(), use_sudo=True,
+                 binary=DEFAULT_BINARY, extra_args=(), use_sudo=None,
                  log_file="server.log"):
         cfg_dir = _default_config_dir()
         self.binary = str(binary)
@@ -55,7 +55,11 @@ class OpcUaServer:
         self.opcua_backend_config = str(
             opcua_backend_config or cfg_dir / "ServerConfig-elmbpsu.xml")
         self.extra_args = list(extra_args)
-        self.use_sudo = use_sudo
+        # None = decide: no sudo when we already are root. That is what makes
+        # this wrapper (and elmbpsu-smoketest / elmbpsu-cratescan, which build
+        # on it) usable from a non-interactive shell where "sudo" has no
+        # terminal to ask for a password, e.g. one run through "icsrun --root".
+        self.use_sudo = (os.geteuid() != 0) if use_sudo is None else bool(use_sudo)
         self.log_file = str(log_file) if log_file else None
         self._proc = None  # the sudo (or direct) Popen handle, for cleanup only
 
@@ -112,8 +116,18 @@ class OpcUaServer:
         # instead of our SIGTERM. wait_ready() below is what actually fixes
         # the "looks hung" symptom that provoked the Ctrl-C in the first
         # place.
-        self._proc = subprocess.Popen(cmd, stdout=log_fh,
-                                      stderr=subprocess.STDOUT, stdin=None)
+        if self.use_sudo:
+            self._proc = subprocess.Popen(cmd, stdout=log_fh,
+                                          stderr=subprocess.STDOUT, stdin=None)
+        else:
+            # No sudo, so no terminal is needed and the foreground-group
+            # argument above does not apply: detach fully (own session, stdin
+            # closed). Otherwise a caller reading our output over ssh never
+            # sees EOF while the server lives and the command appears to hang.
+            self._proc = subprocess.Popen(cmd, stdout=log_fh,
+                                          stderr=subprocess.STDOUT,
+                                          stdin=subprocess.DEVNULL,
+                                          start_new_session=True)
         if log_fh not in (subprocess.DEVNULL,):
             log_fh.close()  # child inherited its own fd; we don't need ours
 
@@ -216,7 +230,9 @@ def main():
     p.add_argument("--opcua-backend-config", default=None,
                    help="default: $CAN_PSU_CONFIG/ServerConfig-elmbpsu.xml")
     p.add_argument("--no-sudo", action="store_true",
-                   help="use if the binary already has CAP_NET_ADMIN (setcap)")
+                   help="use if the binary already has CAP_NET_ADMIN (setcap). "
+                        "Not needed when you are already root: sudo is then "
+                        "skipped automatically")
     p.add_argument("--log-file", default="server.log")
     p.add_argument("--verbose-server", action="store_true",
                    help="add --lSdo INF --lNodeMgmt INF --print_cobids_tables")
@@ -250,7 +266,8 @@ def main():
     server = OpcUaServer(config_file=args.config_file,
                          opcua_backend_config=args.opcua_backend_config,
                          binary=args.binary, extra_args=extra_args,
-                         use_sudo=not args.no_sudo, log_file=args.log_file)
+                         use_sudo=False if args.no_sudo else None,
+                         log_file=args.log_file)
 
     try:
         if args.cmd == "start":

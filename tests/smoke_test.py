@@ -68,7 +68,7 @@ def main():
 
     server = OpcUaServer(config_file=args.config_file,
                          opcua_backend_config=args.opcua_backend_config,
-                         use_sudo=not args.no_sudo)
+                         use_sudo=False if args.no_sudo else None)
 
     with server:
         print(f"[1/3] server started, pid {server.pid()}")

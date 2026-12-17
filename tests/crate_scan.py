@@ -1128,7 +1128,7 @@ def main():
 
     server = OpcUaServer(config_file=args.config_file,
                          opcua_backend_config=args.opcua_backend_config,
-                         use_sudo=not args.no_sudo)
+                         use_sudo=False if args.no_sudo else None)
     sync_s = (args.sync_interval_ms / 1000.0 if args.sync_interval_ms is not None
               else bus_interval_s(server.config_file, "syncIntervalMs"))
     nodeguard_s = bus_interval_s(server.config_file, "nodeGuardIntervalMs")

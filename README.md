@@ -332,8 +332,9 @@ open questions on E021 and B349: [docs/TEMPERATURE.md](docs/TEMPERATURE.md) §4�
 
 ### Monitoring the temperatures (while the PSU test runs)
 
-Once the temperature ELMB is in the server config, the server publishes `TEMP_1..4`
-and `elmbpsu_temp.py` reads them. Sensor **labels and limits** live in
+Once the temperature ELMB is in the server config, the server publishes one variable per
+sensor (`TEMP_1..4` by default; on this bench `ambient`, `old_canpsu_1`, `old_canpsu_2`,
+`new_can_psu`, ch0–3) and `elmbpsu_temp.py` reads them. Sensor **labels and limits** live in
 [config/temperature-sensors.xml](config/temperature-sensors.xml) — the server's
 `CalculatedVariable` only carries a name — and `elmb-config apply-sensors` keeps the
 server config in step with it:

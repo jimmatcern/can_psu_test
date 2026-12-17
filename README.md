@@ -362,3 +362,60 @@ print(tm.summary_text())
 ```
 
 Details, the label question and limits: [docs/TEMPERATURE.md](docs/TEMPERATURE.md) §7.
+
+#### Procedure: start the live page
+
+```bash
+cd can_psu_test && source .venv/bin/activate
+elmbpsu-server status                  # the OPC-UA server must be up (port 48012); start it as root if not
+./elmbpsu-web.sh start                 # background; prints the page URL and the CSV path
+./elmbpsu-web.sh status                # running? which pid, page, CSV
+./elmbpsu-web.sh log -f                # what it is doing (Ctrl-C leaves it running)
+./elmbpsu-web.sh stop
+```
+
+Open `http://<host>:8080/` (from another machine only after the firewall command above).
+The first row appears within one SYNC interval (`syncIntervalMs`, 10 s) of starting. Where things live:
+
+| what | where |
+|---|---|
+| pid file, server log | `data/elmbpsu-web.pid`, `data/elmbpsu-web.log` (the log is overwritten at each start) |
+| readings | `data/temps-<start time>.csv`: a **new file at every start**, nothing is overwritten; `--csv` picks the name; the page's *Download CSV* button serves the current one |
+| what the page shows | everything since the server was started, so a page reload loses nothing; a restart begins a new CSV and an empty plot |
+
+The script does **not** survive a reboot — run `./elmbpsu-web.sh start` again (or ask for a cron
+`@reboot` entry / systemd unit). Nothing on the page can change the hardware: it is read-only.
+
+#### Procedure: rename or relabel a sensor
+
+The OPC-UA variable name is part of the **server** config, so a rename needs **three** steps;
+a label, location or limit needs only the last one:
+
+```bash
+$EDITOR config/temperature-sensors.xml       # name / label / location / warn / alarm
+elmb-config --dry-run apply-sensors          # preview the change to config-elmbpsu.xml (--dry-run goes first)
+elmb-config apply-sensors                    # write it  -- only needed if a NAME or CHANNEL changed
+elmbpsu-server restart                       # as root: the server only reads its config at start
+./elmbpsu-web.sh restart                     # the page reads the map at start (labels, limits, names)
+elmbpsu-temp sensors                         # the map vs the server config: "consistent"?
+elmbpsu-temp read                            # every sensor Good?
+```
+
+Names are letters, digits and `_`, starting with a letter, and unique; channels are unique. Skip the
+server restart only if no name or channel changed. **Do the server restart before expecting readings**:
+until then the running server still publishes the old names.
+
+#### Troubleshooting: the page shows no readings
+
+Run `./elmbpsu-web.sh log` and `elmbpsu-temp read`, then match the message (the red text under
+the plot, and `elmbpsu-temp`'s output):
+
+| you see | cause | fix |
+|---|---|---|
+| every sensor: *not in the OPC-UA server's address space* (`BadNodeIdUnknown`) | the sensors were renamed (or added) and the running server still has the old config | `elmbpsu-server restart`, then `./elmbpsu-web.sh restart` |
+| *OPC-UA server not reachable*; `elmbpsu-temp read` fails to connect | server not running, or another port/host | `elmbpsu-server status` / `start`; `--endpoint` if it is elsewhere (`./elmbpsu-web.sh start --endpoint opc.tcp://host:port`) |
+| connected, but *no new data for more than 60 s* | the server runs but the ELMB delivers nothing: not OPERATIONAL, SYNC not running, wrong node id, or a faulty ELMB | stop the server and `elmb-probe find`, `elmb-probe ... adc --expect 0-3`; see the faulty-ELMB table in "Hardware: connecting the temperature ELMB" above |
+| one sensor *Bad* (`adcFlag` ≥ 128) | that channel's input is in error: sensor/connector | meter the sensor at the motherboard; `elmb-probe ... adc` |
+| one sensor reads 0 or a frozen/odd value, **not** Bad | open or shorted input, or the no-excitation ELMB fault | same: judge by `elmb-probe adc --expect 0-3`, not by the page |
+| `./elmbpsu-web.sh start` says the server exited: *Address already in use* | the port is taken (often by an earlier copy) | `./elmbpsu-web.sh status`; or `start --port 8081` |
+| page does not load from another machine | firewall, or `--host 127.0.0.1` | the `firewall-cmd` line above |

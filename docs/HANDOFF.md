@@ -43,6 +43,8 @@ ELMB, write a **custom OPC-UA client** to replace WinCC OA, and produce a correc
 | `tests/can_diag.py` | verified both ways: detected a live server, correctly rejected sshd/cups/postfix |
 | `tests/crate_scan.py` | **verified against the real crate** — switching and sensor verdicts confirmed there. Occupancy called an **empty** slot populated on 2026-08-27; fixed, see below |
 | the crate | answers, switches, and reports sensible voltages and currents. Checked, and not the suspect for module-level faults. |
+| `lib/elmb_tools.py`, `lib/elmb_config.py` | **verified on real hardware 2026-12-17** (three ELMBs, see §5); simulated cases in `tests/selftest.py`, 101 checks |
+| temperature read-out (`TEMP_1..4`) | **working** on node 34, 21.7–22.6 °C, live through the server — [TEMPERATURE.md](TEMPERATURE.md) |
 
 ---
 
@@ -153,7 +155,8 @@ Two OPC-UA servers answered a handshake:
 **`/opt/labTempMonitor/bin/config.xml` is the lab temperature monitor's own
 config: `<Bus port="can9" settings="125k">`, ELMB node 33** — pid 615812,
 `./labTempMonitor` (a symlink to the CanOpenOpcUa binary), running as root since
-10 July 2026 on `opc.tcp://pcaticstest08:33815`. That settles who owns `can9`.
+10 July 2026 on `opc.tcp://pcaticstest08:33815` (restarted since: pid 1850 on 2026-12-17,
+started 15 Dec; `elmb-probe` knows its default config, so it no longer warns about it). That settles who owns `can9`.
 **Never bring up, reconfigure or transmit on it.** Port 48012 — CanOpenOpcUa's
 own default — was free, and is what we use.
 
@@ -177,3 +180,52 @@ see them either.
   need `provider="an"` in the server config.
 
 ---
+
+---
+
+## 5. Temperature ELMB bench (2026-12-17)
+
+A second ELMB, with four NTC thermistors on ADC channels 0–3, was added to the bus —
+the same read-out as the lab's temperature monitor. Full procedure and signatures:
+[TEMPERATURE.md](TEMPERATURE.md). What is **settled** and what is **open**:
+
+**Three physical ELMBs were tried on one motherboard** (the node id changed each time;
+the serial is what identifies a unit):
+
+| node | serial | firmware | result |
+|---|---|---|---|
+| 30 | E021 | MA44.0005 | **silent fault**: channels 0–3 pinned at ~0.15 mV, no excitation (~13 nA through 11.5 kΩ), no emergency, flags normal. Seen again after a power-supply change; with the sensors removed the same channels floated like the rest |
+| 17 | B349 | MA44.0006 | **ADC fault**: no TPDO3, emergency `00 50 90 01 00 00 00 80` on every SYNC (0x5000 / analog input) |
+| 34 | B154 | MA44.0005 | **works**: 27.5–28.6 mV → 21.7–22.6 °C, identical through `elmb-probe` and the server's `TEMP_n` |
+
+**Settled**
+- The sensors (11.5 kΩ each, metered at the motherboard) and wiring are fine; the lab's
+  2.5 V / 1 MΩ Steinhart–Hart formula is right for this board as built.
+- The firmware version does not explain the difference: the only MA44.0006 unit was
+  the one with the ADC fault. The lab requires 0006 (lost-RTR fix); 34 runs 0005 and
+  held node guard without trouble, but that is not a test for the bug.
+- Node 30 and 34 have identical ADC/TPDO3 registers, so 30's problem is hardware
+  (module or its connector contact), not configuration.
+
+**Open**
+- **Is node 30 (E021) really defective?** Put it back on the same motherboard, re-seated
+  firmly, and run `elmb-probe ... adc --expect 0-3`. `pinned-low` again = defective
+  module; `ok` = it was contact, and 17's fault may have been too.
+- **Node 17 (B349)**: ADC fault. Analog supply to that module? Not investigated.
+- What the motherboard's **1 kΩ resistor arrays** do. A 1 kΩ bias from 2.5 V would read
+  ~2.3 V, which was not seen, so they are not the NTC bias; their function is unknown.
+- The **lost-RTR** bug on firmware 0005 has not been tested for. A stress test of many
+  node-guard RTRs in a row would be the check.
+- **Which ELMB is on which port.** It was on `can13` (with the PSU crate), then `can15`,
+  then back on `can13`. The config now has it as `tempElmb`, id 34, on `psuCtrlBus`.
+
+**State left on `pcaticstest08`**: `can13` UP at 125 kbit/s and `can15` UP (both raised
+for this work; links can drop between sessions). Server started with
+`elmbpsu-server start` as root, pid 1348912, endpoint `opc.tcp://pcaticstest08:48012`, log
+`/tmp/can_psu_server.log` (it **appends** — read the last node table, not the first).
+`config/config-elmbpsu.xml` carries the `tempElmb` node (id 34, `psuCtrlBus`).
+Stop the server with `elmbpsu-server --log-file /tmp/can_psu_server.log stop` (as root).
+
+**Not known**: the real function of `mode` 1 (unipolar is inferred; the lab's validators
+only pin `mode == 0` as bipolar and `range == 4` as the 5 V range).
+

@@ -425,6 +425,201 @@ check("set-port moves a bus", [b["port"] for b in ec.summary(ec.set_port(two, "t
 one_ohm = ec.add_temp(BASE, "tempElmb", 34, [0], series_ohm=1000)
 check("series resistor lands in the formula", "*1000/(2.5-" in one_ohm and "*1000000/(2.5-" not in one_ohm, True)
 
+# ---------------------------------------------------------------------------
+# Temperature sensor map, monitor and config sync: lib/elmbpsu_temp.py
+# ---------------------------------------------------------------------------
+import datetime as _dt, json as _json, tempfile, threading, time as _time
+import elmbpsu_temp as tm_
+
+def _sensors(**kw):
+    return ('<temperatureSensors version="1"><elmb bus="psuCtrlBus" node="tempElmb"/><ntc/>%s'
+            '</temperatureSensors>' % kw.get("body", ""))
+
+SM_XML = _sensors(body='<sensor name="TEMP_1" channel="0" label="inlet" location="rear" warn="40" alarm="50"/>'
+                       '<sensor name="TEMP_2" channel="1" label="outlet"/>')
+
+print("sensor map parsing and validation")
+smap = tm_.parse_sensors(SM_XML)
+check("sensors, labels and limits", [(s.name, s.channel, s.label, s.warn, s.alarm) for s in smap.sensors],
+      [("TEMP_1", 0, "inlet", 40.0, 50.0), ("TEMP_2", 1, "outlet", None, None)])
+check("label defaults to the name when absent", tm_.parse_sensors(_sensors(body='<sensor name="A" channel="0"/>')).sensors[0].label, "A")
+for label, xml in (("duplicate name", _sensors(body='<sensor name="A" channel="0"/><sensor name="A" channel="1"/>')),
+                   ("two sensors on one channel", _sensors(body='<sensor name="A" channel="0"/><sensor name="B" channel="0"/>')),
+                   ("name that is not a formula token", _sensors(body='<sensor name="my sensor" channel="0"/>')),
+                   ("channel out of range", _sensors(body='<sensor name="A" channel="64"/>')),
+                   ("alarm below warn", _sensors(body='<sensor name="A" channel="0" warn="50" alarm="40"/>')),
+                   ("no sensors", _sensors()),
+                   ("no <elmb>", '<temperatureSensors><sensor name="A" channel="0"/></temperatureSensors>'),
+                   ("wrong root element", '<x/>'), ("not XML", "<<")):
+    try:
+        tm_.parse_sensors(xml); got = "accepted"
+    except tm_.SensorMapError:
+        got = "rejected"
+    check(label + " rejected", got, "rejected")
+repo_cfg = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config")
+real = tm_.load_sensors(os.path.join(repo_cfg, "temperature-sensors.xml"))
+check("the shipped sensor map matches the shipped server config",
+      tm_.check_against_config(real, open(os.path.join(repo_cfg, "config-elmbpsu.xml")).read()), [])
+
+print("sensor map <-> server config (elmb-config apply-sensors)")
+cfg = ec.add_temp(BASE, "tempElmb", 34, [0, 1], names=["TEMP_1", "TEMP_2"])
+check("consistent after add-temp --names", tm_.check_against_config(smap, cfg), [])
+renamed = tm_.parse_sensors(_sensors(body='<sensor name="RACK_IN" channel="5" label="a"/><sensor name="RACK_OUT" channel="6"/>'))
+probs = tm_.check_against_config(renamed, cfg)
+check("renamed map is reported against the old config", (len(probs), "RACK_IN" in probs[0]), (4, True))
+wrong_ch = tm_.parse_sensors(_sensors(body='<sensor name="TEMP_1" channel="7"/><sensor name="TEMP_2" channel="1"/>'))
+check("wrong channel is reported", [("another channel" in p) for p in tm_.check_against_config(wrong_ch, cfg)], [True])
+cfg2 = ec.apply_sensors(cfg, renamed)
+check("apply-sensors renames and remaps", ec.summary(cfg2)["calc"], ["RACK_IN", "RACK_OUT"])
+check("... and reads the new channels", ("tempElmb.TPDO3.ch5.value" in cfg2, "tempElmb.TPDO3.ch0.value" in cfg2), (True, False))
+check("apply-sensors is idempotent", ec.apply_sensors(cfg2, renamed), cfg2)
+check("consistent after apply-sensors", tm_.check_against_config(renamed, cfg2), [])
+check("the node and the header comment are untouched", ("header comment that must survive" in cfg2, cfg2.count('name="tempElmb"')), (True, 1))
+for label, fn in (("apply-sensors without the node rejected", lambda: ec.apply_sensors(BASE, smap)),
+                  ("a name used by an unrelated variable rejected",
+                   lambda: ec.apply_sensors(cfg2.replace("</configuration>", '<CalculatedVariable name="Z" value="1"/></configuration>'),
+                                            tm_.parse_sensors(_sensors(body='<sensor name="Z" channel="0"/>')))),
+                  ("--names count mismatch rejected", lambda: ec.add_temp(BASE, "t", 34, [0, 1], names=["A"]))):
+    try:
+        fn(); got = "accepted"
+    except ec.ConfigError:
+        got = "rejected"
+    check(label, got, "rejected")
+
+print("temperature monitor (fake reader)")
+class FakeReader:
+    def __init__(self):
+        self.vals = {"TEMP_1": (20.0, True), "TEMP_2": (21.0, True)}
+        self.n, self.fail, self.freeze, self.closed = 0, None, False, 0
+    def read(self):
+        if self.fail:
+            raise ConnectionError(self.fail)
+        if not self.freeze:
+            self.n += 1
+        ts = _dt.datetime(2026, 1, 1, 0, 0, 0) + _dt.timedelta(seconds=self.n)
+        return [tm_.Reading(n, v if ok else None, ok, ts) for n, (v, ok) in self.vals.items()]
+    def close(self):
+        self.closed += 1
+
+T = [1000.0]
+fr = FakeReader()
+alarms_seen = []
+mon = tm_.TempMonitor(smap, fr, clock=lambda: T[0], on_alarm=alarms_seen.append, stale_s=60)
+def step(v1=None, dt_=2.0, **kw):
+    if v1 is not None:
+        fr.vals["TEMP_1"] = (v1, True)
+    T[0] += dt_
+    return mon.read_once()
+step(20.0); step(21.0)
+check("a row per fresh sweep", len(mon.rows), 2)
+fr.freeze = True; step(); step()
+check("no row while the source timestamp is unchanged", len(mon.rows), 2)
+fr.freeze = False
+mon.mark("branch 3 ON")
+check("mark() adds a labelled row carrying the last values",
+      [(ev, v.get("TEMP_1")) for _, ev, v in mon.rows][-1], ("branch 3 ON", 21.0))
+st = mon.stats()["TEMP_1"]
+check("stats: first/last/min/max/rise", (st["first"], st["last"], st["min"], st["max"], st["rise"], st["n"]), (20.0, 21.0, 20.0, 21.0, 1.0, 2))
+step(41.0)
+check("warn limit crossed once", ([a.level for a in mon.alarms], mon.warned.is_set(), mon.tripped.is_set()), (["warn"], True, False))
+step(39.5); step(41.0)
+check("hysteresis: still warn at 39.5, no second event", [a.level for a in mon.alarms], ["warn"])
+step(38.0); step(41.0)
+check("re-arms below limit minus hysteresis", [a.level for a in mon.alarms], ["warn", "warn"])
+step(51.0); step(52.0)
+check("alarm sets the trip flag, once", ([a.level for a in mon.alarms][2:], mon.tripped.is_set()), (["alarm"], True))
+check("on_alarm callback got every event", [a.level for a in alarms_seen], ["warn", "warn", "alarm"])
+check("alarm marker is logged", [ev for _, ev, _ in mon.rows if ev.startswith("ALARM")], ["ALARM TEMP_1 51.0 >= 50"])
+fr.vals["TEMP_2"] = (None, False); step(30.0)
+check("a Bad sensor is recorded, the other still read", (mon.latest()["TEMP_2"].ok, mon.latest()["TEMP_1"].value, "TEMP_2: Bad" in mon.errors[-1][1]), (False, 30.0, True))
+fr.freeze = True; T[0] += 100; mon.read_once()
+check("stale data is reported", any("no new data" in e[1] for e in mon.errors), True)
+_json.dumps(mon.to_dict(), default=str)
+check("to_dict is JSON-serialisable and counts marks", [m["event"] for m in mon.to_dict()["marks"]][:1], ["branch 3 ON"])
+check("summary names the labels and the alarm", ("inlet" in mon.summary_text(), "ALARM TEMP_1" in mon.summary_text()), (True, True))
+
+print("temperature monitor (thread, CSV, reconnect)")
+fr = FakeReader()
+csvp = os.path.join(tempfile.mkdtemp(), "t.csv")
+mon = tm_.TempMonitor(smap, fr, period=0.05, csv_path=csvp, required=True)
+mon.start(); mon.mark("hello")
+_time.sleep(0.4)
+fr.fail = "link down"; _time.sleep(0.3)
+down = (mon.connected, mon.errors[-1][1] if mon.errors else None, fr.closed >= 1)
+rows_down = len(mon.rows)
+fr.fail = None; _time.sleep(0.4)
+recovered = (mon.connected, len(mon.rows) > rows_down)
+mon.stop()
+check("a dropped link is recorded and the reader closed for reconnect", down, (False, "ConnectionError: link down", True))
+check("... and the sampler recovers by itself", recovered, (True, True))
+lines = open(csvp).read().splitlines()
+check("CSV header and rows", (lines[0], len(lines) > 4, any(",hello," in l for l in lines)), ("time,elapsed_s,event,TEMP_1,TEMP_2", True, True))
+fr = FakeReader(); fr.fail = "no server"
+try:
+    tm_.TempMonitor(smap, fr, required=True).start(); got = "started"
+except RuntimeError:
+    got = "raised"
+check("required=True raises when the first read fails", got, "raised")
+fr = FakeReader(); fr.fail = "no server"
+quiet = tm_.TempMonitor(smap, fr, period=0.05).start(); _time.sleep(0.2); quiet.stop()
+check("default never raises into the test; the problem is kept", [e[1] for e in quiet.errors], ["ConnectionError: no server"])
+
+try:
+    import asyncua  # noqa: F401
+    have_ua = True
+except ImportError:
+    have_ua = False
+print("temperature monitor against a real OPC-UA server" + ("" if have_ua else "  (SKIP: needs asyncua)"))
+if have_ua:
+    import asyncio, socket as _socket
+    from asyncua import Server, ua
+    with _socket.socket() as s_:
+        s_.bind(("127.0.0.1", 0)); port = s_.getsockname()[1]
+    live = {"TEMP_1": (23.5, True), "TEMP_2": (None, False)}
+    up, stop_srv, err = threading.Event(), threading.Event(), []
+    def serve():
+        async def run():
+            srv = Server()
+            await srv.init()
+            srv.set_endpoint("opc.tcp://127.0.0.1:%d/" % port)
+            idx = await srv.register_namespace("OPCUASERVER")
+            nodes = {n: await srv.nodes.objects.add_variable(ua.NodeId(n, idx), n, 0.0) for n in live}
+            async with srv:
+                up.set()
+                while not stop_srv.is_set():
+                    for n, (v, ok) in live.items():
+                        dv = ua.DataValue(ua.Variant(float(v or 0.0), ua.VariantType.Double),
+                                          ua.StatusCode(0 if ok else ua.StatusCodes.BadWaitingForInitialData),
+                                          SourceTimestamp=_dt.datetime.utcnow())
+                        await nodes[n].write_value(dv)
+                    await asyncio.sleep(0.15)
+        try:
+            asyncio.run(run())
+        except Exception as exc:
+            err.append(exc); up.set()
+    th = threading.Thread(target=serve, daemon=True); th.start()
+    up.wait(10)
+    if err:
+        check("test OPC-UA server started", repr(err[0]), "ok")
+    else:
+        got = None
+        with tm_.TempMonitor.connect("opc.tcp://127.0.0.1:%d/" % port, smap, period=0.2, required=True) as m:
+            m.mark("start")
+            deadline = _time.time() + 10
+            while _time.time() < deadline and len(m.rows) < 4:
+                _time.sleep(0.1)
+            first = m.latest()
+            live["TEMP_2"] = (24.25, True)
+            deadline = _time.time() + 10
+            while _time.time() < deadline and not m.latest()["TEMP_2"].ok:
+                _time.sleep(0.1)
+            second = m.latest()
+        check("reads the calculated variables by name over OPC-UA", (round(first["TEMP_1"].value, 2), first["TEMP_1"].ok), (23.5, True))
+        check("a Bad status comes through as Bad, not as a number", (first["TEMP_2"].ok, first["TEMP_2"].value), (False, None))
+        check("... and recovers when the server delivers a value", (second["TEMP_2"].ok, round(second["TEMP_2"].value, 2)), (True, 24.25))
+        check("source timestamps drive the rows", len([r for r in m.rows if not r[1]]) >= 2, True)
+        stop_srv.set(); th.join(5)
+
 print()
 print(f"{'ALL TESTS PASSED' if not fails else str(len(fails)) + ' FAILURE(S): ' + ', '.join(fails)}")
 sys.exit(1 if fails else 0)

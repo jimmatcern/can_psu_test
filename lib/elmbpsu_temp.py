@@ -348,7 +348,10 @@ class TempMonitor:
     # -- sampling -------------------------------------------------------------
     def _error(self, text):
         with self._lock:
-            if not self.errors or self.errors[-1][1] != text:
+            # de-duplicate against the last few: several sensors failing alike alternate, so
+            # comparing with the last one only would log every pass (and grow without bound)
+            recent = [x for _, x in self.errors[-(len(self.smap.sensors) + 1):]]
+            if text not in recent:
                 self.errors.append((self.clock(), text))
 
     def read_once(self):

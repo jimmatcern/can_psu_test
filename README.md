@@ -288,7 +288,14 @@ server config in step with it:
 elmbpsu-temp read                                   # now, with labels; exit 1 on Bad / over the alarm limit
 elmbpsu-temp log --csv run.csv                      # until Ctrl-C
 elmbpsu-cratescan --use-running-server --temps --temp-csv t.csv --json scan.json   # temperatures with the scan
+elmbpsu-web                                         # live plot at http://<host>:8080/ + CSV in data/temps-<time>.csv
 ```
+
+`elmbpsu-web` ([lib/elmbpsu_web.py](lib/elmbpsu_web.py)) is a standard-library HTTP server
+around the same `TempMonitor`: one page (no CDN), sensor names/labels/limits from
+`temperature-sensors.xml`, a CSV download button, `--port`, `--csv`, `--host 127.0.0.1` to
+keep it local and `--demo` for simulated data. Plain HTTP, no login, read-only. To open it
+from another machine: `sudo firewall-cmd --add-port=8080/tcp --permanent && sudo firewall-cmd --reload`.
 
 ```python
 from elmbpsu_temp import TempMonitor

@@ -31,6 +31,7 @@ import datetime as dt
 import json
 import math
 import os
+import signal
 import socket
 import sys
 import threading
@@ -185,14 +186,13 @@ def main(argv=None):
         except ImportError as exc:
             sys.exit("error: %s (activate the venv: source .venv/bin/activate)" % exc)
         endpoint = args.endpoint
-    tm.start()
 
-    try:
+    try:                                  # bind first: a taken port must not leave an empty CSV behind
         httpd = ThreadingHTTPServer((args.host, args.port), make_handler(build_state(tm, csv_path, endpoint)))
     except OSError as exc:
-        tm.stop()
         sys.exit("error: cannot listen on %s:%d: %s" % (args.host, args.port, exc))
     httpd.daemon_threads = True
+    tm.start()
 
     print("sensors   %s" % ", ".join("%s (%s)" % (s.name, s.label) for s in smap.sensors))
     print("OPC-UA    %s" % endpoint)
@@ -202,6 +202,10 @@ def main(argv=None):
         print("          from another machine the firewall must allow it:")
         print("          sudo firewall-cmd --add-port=%d/tcp --permanent && sudo firewall-cmd --reload" % args.port)
     print("Ctrl-C to stop", flush=True)
+
+    def _term(signum, frame):             # `kill` / elmbpsu-web.sh stop: shut down like Ctrl-C
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, _term)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

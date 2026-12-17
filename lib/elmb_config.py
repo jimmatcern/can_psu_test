@@ -15,6 +15,9 @@ It edits the TEXT of the file rather than re-serialising it, so the comments
     elmb-config add-temp  --node tempElmb --id 34 --channels 0-3
     elmb-config add-temp  --node tempElmb --id 34 --channels 0-3 --replace   (redo)
     elmb-config add-temp  ... --bus tempBus --port can15      (new bus on another port)
+    elmb-config apply-sensors [--sensors config/temperature-sensors.xml]
+                                                      make the calculated variables match the sensor map
+                                                      (names, channels, NTC circuit) - docs/TEMPERATURE.md s.7
     elmb-config set-id    --node tempElmb --id 17      node id changed after a hardware swap
     elmb-config set-port  --bus psuCtrlBus --port can13       ELMB moved to another port
 
@@ -36,6 +39,7 @@ import xml.etree.ElementTree as ET
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from elmb_tools import parse_channels  # noqa: E402
+import elmbpsu_temp as et  # noqa: E402
 
 NS = "{http://cern.ch/quasar/Configuration}"
 
@@ -181,6 +185,48 @@ def _node_span(text, node):
     return start, end + len("</Node>\n")
 
 
+def calc_block(bus, node, pairs, series_ohm, vref):
+    """Comment + calculated variables for [(name, channel), ...] on bus.node."""
+    out = ["\n  <!-- NTC temperatures, degC, node %s: %s.\n"
+           "       Steinhart-Hart as in the lab's /opt/labTempMonitor/bin/config.xml, series "
+           "resistor %s ohm, Vref %s V.\n"
+           "       Names and channels come from config/temperature-sensors.xml (elmb-config apply-sensors). -->\n"
+           % (node, ", ".join("ch%d -> %s" % (c, n) for n, c in pairs), _num(series_ohm), _num(vref))]
+    for n, c in pairs:
+        out.append(calc_xml(n, bus, node, c, series_ohm, vref))
+    return "".join(out)
+
+
+def _remove_calc_of_node(text, bus, node):
+    """Drop every calculated variable that reads bus.node.TPDO3 and the comment block above them."""
+    tag = "%s.%s.TPDO3." % (bus, node)
+    text = re.sub(r'[ \t]*<CalculatedVariable name="[^"]*" value="[^"]*%s[^\n]*/>\n' % re.escape(tag), "", text)
+    # a comment block that now has no variable after it
+    text = re.sub(r'\n?[ \t]*<!-- NTC temperatures, degC, node %s:(?:(?!-->).)*-->[ \t]*\n' % re.escape(node),
+                  "", text, flags=re.S)
+    return text
+
+
+def apply_sensors(text, smap):
+    """Make the server config's calculated variables for smap.bus.smap.node equal to the sensor
+    map. The node must exist (add-temp creates it). Returns the new text."""
+    info = summary(text)
+    if not any(b["name"] == smap.bus and any(n["name"] == smap.node for n in b["nodes"])
+               for b in info["buses"]):
+        raise ConfigError("node %s on bus %s is not in the config - create it first with add-temp"
+                          % (smap.node, smap.bus))
+    new = _remove_calc_of_node(text, smap.bus, smap.node)
+    mine = set(smap.names)
+    clash = [c for c in summary(new)["calc"] if c in mine]
+    if clash:
+        raise ConfigError("%s already exist(s) in the config as other calculated variables" % ", ".join(clash))
+    end = new.rindex("</configuration>")
+    new = new[:end] + calc_block(smap.bus, smap.node, [(x.name, x.channel) for x in smap.sensors],
+                                 smap.series_ohm, smap.vref) + new[end:]
+    parse(new)
+    return new
+
+
 def _remove_calc(text, prefix):
     """Drop PREFIX_n calculated variables and the comment block above them."""
     text = re.sub(r'\n?[ \t]*<!-- NTC temperatures, degC(?:(?!-->).)*-->[ \t]*\n'
@@ -189,8 +235,12 @@ def _remove_calc(text, prefix):
 
 
 def add_temp(text, node, node_id, channels, bus=None, port=None, series_ohm=1e6, vref=2.5,
-             calc_prefix="TEMP", replace=False, settings="125k", note=""):
-    """Add a temperature ELMB node + its calculated variables. Returns new text."""
+             calc_prefix="TEMP", replace=False, settings="125k", note="", names=None):
+    """Add a temperature ELMB node + its calculated variables. Returns new text.
+    names: one variable name per channel instead of PREFIX_1..n."""
+    if names is not None and len(names) != len(channels):
+        raise ConfigError("%d names for %d channels" % (len(names), len(channels)))
+    names = names or ["%s_%d" % (calc_prefix, i + 1) for i in range(len(channels))]
     info = summary(text)
     if bus is None:
         if len(info["buses"]) != 1:
@@ -211,8 +261,9 @@ def add_temp(text, node, node_id, channels, bus=None, port=None, series_ohm=1e6,
         text = text[:span[0]] + text[span[1]:]
         text = _remove_calc(text, calc_prefix)
         info = summary(text)
-    elif any(c.startswith(calc_prefix + "_") for c in info["calc"]):
-        raise ConfigError("calculated variables %s_n already exist - pick --calc-prefix" % calc_prefix)
+    elif any(c in names for c in info["calc"]):
+        raise ConfigError("calculated variables %s already exist - pick --calc-prefix or --names"
+                          % ", ".join(c for c in info["calc"] if c in names))
     for b in info["buses"]:
         if b["name"] == bus and any(n["id"] == node_id for n in b["nodes"]):
             raise ConfigError("node id %d is already used on bus %s" % (node_id, bus))
@@ -226,15 +277,9 @@ def add_temp(text, node, node_id, channels, bus=None, port=None, series_ohm=1e6,
     ins = text.rfind("\n", 0, close) + 1
     text = text[:ins] + "\n" + temp_node_xml(node, node_id, channels, note) + text[ins:]
 
-    calc = ["\n  <!-- NTC temperatures, degC, node %s: ch%s -> %s_1..%s_%d.\n"
-            "       Steinhart-Hart as in the lab's /opt/labTempMonitor/bin/config.xml, series "
-            "resistor %s ohm, Vref %s V. -->\n"
-            % (node, ",".join(str(c) for c in channels), calc_prefix, calc_prefix, len(channels),
-               _num(series_ohm), _num(vref))]
-    for i, ch in enumerate(channels):
-        calc.append(calc_xml("%s_%d" % (calc_prefix, i + 1), bus, node, ch, series_ohm, vref))
+    calc = calc_block(bus, node, list(zip(names, channels)), series_ohm, vref)
     end = text.rindex("</configuration>")
-    text = text[:end] + "".join(calc) + text[end:]
+    text = text[:end] + calc + text[end:]
     parse(text)
     return text
 
@@ -305,8 +350,11 @@ def main(argv=None):
     s.add_argument("--series-ohm", type=float, default=1e6)
     s.add_argument("--vref", type=float, default=2.5)
     s.add_argument("--calc-prefix", default="TEMP")
+    s.add_argument("--names", help="comma-separated variable names, one per channel (default PREFIX_1..n)")
     s.add_argument("--replace", action="store_true")
     s.add_argument("--note", default="", help="free text for the comment, e.g. 'serial B154'")
+    s = sub.add_parser("apply-sensors", help="calculated variables := the sensor map")
+    s.add_argument("--sensors", default=None, help="default $CAN_PSU_CONFIG/temperature-sensors.xml")
     s = sub.add_parser("set-id")
     s.add_argument("--node", required=True)
     s.add_argument("--id", type=lambda x: int(x, 0), required=True)
@@ -327,14 +375,17 @@ def main(argv=None):
             return 0
         if args.cmd == "add-temp":
             new = add_temp(old, args.node, args.id, parse_channels(args.channels), args.bus, args.port,
-                           args.series_ohm, args.vref, args.calc_prefix, args.replace, note=args.note)
+                           args.series_ohm, args.vref, args.calc_prefix, args.replace, note=args.note,
+                           names=[n.strip() for n in args.names.split(",")] if args.names else None)
+        elif args.cmd == "apply-sensors":
+            new = apply_sensors(old, et.load_sensors(args.sensors))
         elif args.cmd == "set-id":
             new = set_id(old, args.node, args.id)
         else:
             new = set_port(old, args.bus, args.port)
         _emit(args, old, new)
         return 0
-    except (ConfigError, ValueError, OSError) as exc:
+    except (ConfigError, et.SensorMapError, ValueError, OSError) as exc:
         sys.exit("error: %s" % exc)
 
 

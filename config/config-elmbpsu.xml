@@ -323,8 +323,9 @@
     </Node>
   </Bus>
 
-  <!-- NTC temperatures, degC, node tempElmb: ch0,1,2,3 -> TEMP_1..TEMP_4.
-       Steinhart-Hart as in the lab's /opt/labTempMonitor/bin/config.xml, series resistor 1000000 ohm, Vref 2.5 V. -->
+  <!-- NTC temperatures, degC, node tempElmb: ch0 -> TEMP_1, ch1 -> TEMP_2, ch2 -> TEMP_3, ch3 -> TEMP_4.
+       Steinhart-Hart as in the lab's /opt/labTempMonitor/bin/config.xml, series resistor 1000000 ohm, Vref 2.5 V.
+       Names and channels come from config/temperature-sensors.xml (elmb-config apply-sensors). -->
   <CalculatedVariable name="TEMP_1" value=" 1/(1.129241e-3 + 2.341077e-4*log(1.e-6*psuCtrlBus.tempElmb.TPDO3.ch0.value*1000000/(2.5-1.e-6*psuCtrlBus.tempElmb.TPDO3.ch0.value))+8.775468e-8*pow(log(1000000*1.e-6*psuCtrlBus.tempElmb.TPDO3.ch0.value/(2.5-1.e-6*psuCtrlBus.tempElmb.TPDO3.ch0.value)),3))-273.15" status="psuCtrlBus.tempElmb.TPDO3.ch0.adcFlag&lt;128 "/>
   <CalculatedVariable name="TEMP_2" value=" 1/(1.129241e-3 + 2.341077e-4*log(1.e-6*psuCtrlBus.tempElmb.TPDO3.ch1.value*1000000/(2.5-1.e-6*psuCtrlBus.tempElmb.TPDO3.ch1.value))+8.775468e-8*pow(log(1000000*1.e-6*psuCtrlBus.tempElmb.TPDO3.ch1.value/(2.5-1.e-6*psuCtrlBus.tempElmb.TPDO3.ch1.value)),3))-273.15" status="psuCtrlBus.tempElmb.TPDO3.ch1.adcFlag&lt;128 "/>
   <CalculatedVariable name="TEMP_3" value=" 1/(1.129241e-3 + 2.341077e-4*log(1.e-6*psuCtrlBus.tempElmb.TPDO3.ch2.value*1000000/(2.5-1.e-6*psuCtrlBus.tempElmb.TPDO3.ch2.value))+8.775468e-8*pow(log(1000000*1.e-6*psuCtrlBus.tempElmb.TPDO3.ch2.value/(2.5-1.e-6*psuCtrlBus.tempElmb.TPDO3.ch2.value)),3))-273.15" status="psuCtrlBus.tempElmb.TPDO3.ch2.adcFlag&lt;128 "/>

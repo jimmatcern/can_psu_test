@@ -217,6 +217,214 @@ else:
     check("one sample only: no steadiness evidence, nothing discounted",
           occupancy(slot(rail=DEAD), samples=1), "POPULATED*")
 
+
+# ---------------------------------------------------------------------------
+# Generic ELMB tools: lib/elmb_tools.py (elmb-probe) and lib/elmb_config.py
+# ---------------------------------------------------------------------------
+import os, random
+import elmb_tools as et
+import elmb_config as ec
+
+LAB_TEMP_1 = ("1/(1.129241e-3 + 2.341077e-4*log(1.e-6*bus1.elmb1.TPDO3.ch0.value*1000000/"
+              "(2.5-1.e-6*bus1.elmb1.TPDO3.ch0.value))+8.775468e-8*pow(log(1000000*1.e-6*"
+              "bus1.elmb1.TPDO3.ch0.value/(2.5-1.e-6*bus1.elmb1.TPDO3.ch0.value)),3))-273.15")
+
+print("identity and firmware (lab requires MA44 / 0006)")
+check("ascii32 firmware", et.ascii32(875839821), "MA44")
+check("ascii32 minor", et.ascii32(909127728), "0006")
+check("ascii32 serial (node 30 on 2026-12-17)", et.ascii32(825372741), "E021")
+mk = lambda sw, minor: {"swVersion": sw, "swMinorVersion": minor,
+                        "firmware": et.ascii32(sw) + "." + et.ascii32(minor),
+                        "swMinorVersionText": et.ascii32(minor)}
+check("MA44.0006 matches", et.firmware_check(mk(875839821, 909127728))[0], "ok")
+check("MA44.0005 is older", et.firmware_check(mk(875839821, 892350512))[0], "older")
+check("MA43.0003 (PSU ELMB) is another family", et.firmware_check(mk(859062605, 858796080))[0], "family")
+
+print("NTC conversion (lab Steinhart-Hart, 1 Mohm from 2.5 V)")
+check("28778 uV -> 21.56 degC (node 34, ch0, 2026-12-17)", round(et.ntc_temperature_c(28778), 2), 21.56)
+check("10 kohm NTC reads ~24.75 mV", round(et.ntc_expected_uv(10000) / 1000, 2), 24.75)
+check("10 kohm is 25.0 degC", round(et.ntc_temperature_c(et.ntc_expected_uv(10000)), 1), 25.0)
+check("0 uV is not a thermistor", et.ntc_temperature_c(0), None)
+check("above Vref is not a thermistor", et.ntc_temperature_c(2600000), None)
+check("1 kohm series resistor, 11.5 kohm NTC -> same temperature",
+      round(et.ntc_temperature_c(et.ntc_expected_uv(11500, 1000), 1000), 2),
+      round(et.ntc_temperature_c(et.ntc_expected_uv(11500)), 2))
+
+print("emergency frames and ADC flags")
+em = et.decode_emcy(bytes.fromhex("0050900100000080"))
+check("0x5000 + 0x01 is an analog-input fault", (em["code"], "analog-input" in em["text"]), (0x5000, True))
+check("emergency register", em["register"], 0x90)
+check("flag 9 is fine", et.adc_flag_text(9), "ok")
+check("flag 137 is invalid", et.adc_flag_text(137).startswith("INVALID"), True)
+
+print("channel specs and configuration checks")
+check("'0-3'", et.parse_channels("0-3"), [0, 1, 2, 3])
+check("'0-1,5,8-9'", et.parse_channels("0-1,5,8-9"), [0, 1, 5, 8, 9])
+check("'all'", len(et.parse_channels("all")), 64)
+try:
+    et.parse_channels("60-70"); got = "accepted"
+except ValueError:
+    got = "rejected"
+check("channel beyond 63 rejected", got, "rejected")
+good = {"aiTransmissionType": 1, "channelMax": 64, "tpdo3CobId": 0x380 + 34, "tpdo3Mapped": 2}
+check("good SYNC config has no problems", et.adc_config_problems(good, 34), [])
+check("event-driven TPDO3 flagged", len(et.adc_config_problems(dict(good, aiTransmissionType=255), 34)), 1)
+check("wrong TPDO3 COB-ID flagged", len(et.adc_config_problems(dict(good, tpdo3CobId=0x391), 34)), 1)
+check("disabled TPDO3 flagged", len(et.adc_config_problems(dict(good, tpdo3CobId=0x80000000 | 0x3A2), 34)), 1)
+
+class FakeTpdoBus:
+    """An ELMB for the read-out path. `kind`: ntc (ch0-3 at 28 mV, the rest
+    floating), pinned (ch0-3 held near 0 V: no excitation), adcfault (sends
+    emergency frames and no TPDO3), split (40/24 frames alternately)."""
+    def __init__(self, node, kind, interrupt_on_recv=None):
+        self.node, self.kind, self.q, self.nmt, self.n = node, kind, [], [], 0
+        self.rng = random.Random(7); self.sweep = 0; self.pending = None
+        self.interrupt_on_recv = interrupt_on_recv
+    def send(self, cob, data=b"", rtr=False):
+        if cob == t.NMT_COB:
+            self.nmt.append(data[0]); return
+        if cob == t.NMT_ERR_BASE + self.node and rtr:
+            self.pending = (cob, bytes([0xFF if self.nmt and self.nmt[-1] == t.NMT_PREOP else 0x05]))
+            return
+        if cob == t.SYNC_COB:
+            self.sweep += 1
+            if self.kind == "adcfault":
+                self.q += [(t.EMCY_BASE + self.node, bytes.fromhex("0050900100000080"), False)] * 2
+                return
+            chans = range(64)
+            if self.kind == "split":
+                chans = range(0, 40) if self.sweep % 2 else range(40, 64)
+            for ch in chans:
+                if ch < 4:
+                    v = {"ntc": 28700 + self.rng.randint(-40, 40), "pinned": 152}.get(self.kind, 152)
+                else:
+                    v = 3000 + self.sweep * 2000 + self.rng.randint(-1500, 1500)
+                self.q.append((t.TPDO3_BASE + self.node, bytes([ch, 9]) + struct.pack("<i", v), False))
+            self.q.append((t.TPDO1_BASE + self.node, b"\xff\x00\x00", False))
+    def recv(self, deadline):
+        self.n += 1
+        if self.interrupt_on_recv and self.n >= self.interrupt_on_recv:
+            self.interrupt_on_recv = None
+            raise KeyboardInterrupt
+        return self.q.pop(0) if self.q else None
+    def wait_for(self, cob, timeout):
+        p, self.pending = self.pending, None
+        return p[1] if p and p[0] == cob else None
+
+def run_acq(kind, **kw):
+    fb = FakeTpdoBus(34, kind, kw.pop("interrupt_on_recv", None))
+    return fb, et.acquire_tpdo3(fb, 34, rounds=kw.pop("rounds", 4), gap=0.01, settle=0.0, **kw)
+
+print("TPDO3 read-out against a simulated ELMB")
+fb, acq = run_acq("ntc")
+st = et.channel_stats(acq)
+check("healthy: 64 frames every sweep", acq.frames_per_round, [64, 64, 64, 64])
+check("healthy: ch0-3 steady, others floating",
+      ([st[c]["state"] for c in range(4)], set(s["state"] for s in st[4:])),
+      (["steady"] * 4, {"floating"}))
+check("healthy: verdict ok", et.judge_sensors(st, [0, 1, 2, 3])[0], "ok")
+check("healthy: ch0 reads 21-22 degC", 21.0 < et.ntc_temperature_c(st[0]["mean_uv"]) < 23.0, True)
+check("node started, then put back to PRE-OPERATIONAL", (fb.nmt, acq.final_state), ([t.NMT_START, t.NMT_PREOP], 127))
+check("TPDO1 seen", acq.tpdo1, {"ff0000"})
+fb, acq = run_acq("pinned")
+check("no excitation: verdict pinned-low", et.judge_sensors(et.channel_stats(acq), [0, 1, 2, 3])[0], "pinned-low")
+fb, acq = run_acq("adcfault")
+check("ADC fault: no TPDO3, emergencies decoded", (acq.frames_per_round, len(acq.emcy), "analog" in acq.emcy[0]["text"]),
+      ([0, 0, 0, 0], 8, True))
+check("ADC fault: verdict no-data", et.judge_sensors(et.channel_stats(acq), [0, 1, 2, 3])[0], "no-data")
+fb, acq = run_acq("split")
+check("short SYNC gap: sweeps arrive split 40/24", acq.frames_per_round, [40, 24, 40, 24])
+fb, acq = run_acq("ntc", interrupt_on_recv=40)
+check("Ctrl-C mid-run still restores PRE-OPERATIONAL", (acq.interrupted, fb.nmt[-1], acq.final_state),
+      (True, t.NMT_PREOP, 127))
+check("sensors wired to channels the node does not deliver -> floating",
+      et.judge_sensors(et.channel_stats(run_acq("ntc")[1]), [10, 11])[0], "floating")
+
+print("another master on the bus, and protected ports")
+srv = [{"pid": 11, "config": "/x/a.xml", "ports": ["can9"]},
+       {"pid": 12, "config": "/x/b.xml", "ports": ["can13", "can15"]},
+       {"pid": 13, "config": "rel.xml", "ports": None}]
+c, u = et.servers_on("can13", srv)
+check("server on can13 found, unreadable one reported as unknown", ([x["pid"] for x in c], [x["pid"] for x in u]), ([12], [13]))
+check("free port has no conflict", et.servers_on("can8", srv)[0], [])
+check("lab monitor without --config_file uses its known config",
+      et.default_config_for("./labTempMonitor"), "/opt/labTempMonitor/bin/config.xml")
+check("other server without --config_file: config.xml beside the binary",
+      et.default_config_for("/opt/CanOpenOpcUa/bin/CanOpenOpcUa"), "/opt/CanOpenOpcUa/bin/config.xml")
+check("relative binary of an unknown name: cannot tell", et.default_config_for("./other"), None)
+import io
+try:
+    et.require_no_master("can13", servers=srv, out=io.StringIO()); got = "allowed"
+except SystemExit:
+    got = "refused"
+check("require_no_master refuses a conflicting port", got, "refused")
+try:
+    et.require_no_master("can13", force=True, servers=srv, out=io.StringIO()); got = "allowed"
+except SystemExit:
+    got = "refused"
+check("--force overrides it", got, "allowed")
+os.environ.pop("CAN_PSU_PROTECTED", None)
+for name, want in (("can9", "refused"), ("9", "refused"), ("can13", "allowed")):
+    try:
+        t.refuse_if_protected(name); got = "allowed"
+    except SystemExit:
+        got = "refused"
+    check("protected port guard: %s" % name, got, want)
+try:
+    t.CanBus("can9"); got = "opened"
+except SystemExit:
+    got = "refused"
+check("CanBus itself refuses can9", got, "refused")
+os.environ["CAN_PSU_PROTECTED"] = "can4"
+try:
+    t.refuse_if_protected("can4"); got = "allowed"
+except SystemExit:
+    got = "refused"
+check("CAN_PSU_PROTECTED overrides the list", got, "refused")
+os.environ.pop("CAN_PSU_PROTECTED")
+
+print("config generator (lib/elmb_config.py)")
+BASE = """<?xml version="1.0" encoding="ASCII"?>
+<!-- header comment that must survive -->
+<configuration xmlns="http://cern.ch/quasar/Configuration">
+  <Bus name="psuCtrlBus" provider="sock" port="can13" settings="125k"
+       syncIntervalMs="10000" nodeGuardIntervalMs="10000">
+    <Node name="psuCrate1" id="57" requestedState="OPERATIONAL" stateInfoSource="NodeGuard">
+      <SdoVariable index="1009" subIndex="0" access="R" dataType="UInt32" name="hwVersion"/>
+    </Node>
+  </Bus>
+</configuration>
+"""
+check("calculated variable text identical to the lab's LAB_TEMP_1",
+      ec.calc_formula("bus1", "elmb1", 0, 1e6, 2.5), LAB_TEMP_1)
+new = ec.add_temp(BASE, "tempElmb", 34, [0, 1, 2, 3])
+sm = ec.summary(new)
+check("node added on the existing bus", [(n["name"], n["id"]) for n in sm["buses"][0]["nodes"]],
+      [("psuCrate1", 57), ("tempElmb", 34)])
+check("four calculated variables", sm["calc"], ["TEMP_1", "TEMP_2", "TEMP_3", "TEMP_4"])
+check("comments survive", "header comment that must survive" in new, True)
+check("TPDO3 model present for the new node", new.count('transportMechanism="sync"'), 1)
+check("replace is idempotent", ec.add_temp(new, "tempElmb", 34, [0, 1, 2, 3], replace=True), new)
+check("replace can change the id", [n["id"] for n in ec.summary(ec.add_temp(new, "tempElmb", 17, [0, 1, 2, 3], replace=True))["buses"][0]["nodes"]], [57, 17])
+for label, fn in (("duplicate node id rejected", lambda: ec.add_temp(BASE, "x", 57, [0])),
+                  ("existing node name rejected", lambda: ec.add_temp(new, "tempElmb", 40, [0])),
+                  ("unknown bus without --port rejected", lambda: ec.add_temp(BASE, "x", 40, [0], bus="nope")),
+                  ("set-id onto a taken id rejected", lambda: ec.set_id(new, "tempElmb", 57)),
+                  ("set-id on an unknown node rejected", lambda: ec.set_id(new, "ghost", 5))):
+    try:
+        fn(); got = "accepted"
+    except ec.ConfigError:
+        got = "rejected"
+    check(label, got, "rejected")
+check("set-id changes only that node", [(n["name"], n["id"]) for n in ec.summary(ec.set_id(new, "tempElmb", 17))["buses"][0]["nodes"]],
+      [("psuCrate1", 57), ("tempElmb", 17)])
+two = ec.add_temp(BASE, "tempElmb", 34, [0, 1, 2, 3], bus="tempBus", port="can15")
+check("new bus on another port", [(b["name"], b["port"], [n["id"] for n in b["nodes"]]) for b in ec.summary(two)["buses"]],
+      [("psuCtrlBus", "can13", [57]), ("tempBus", "can15", [34])])
+check("set-port moves a bus", [b["port"] for b in ec.summary(ec.set_port(two, "tempBus", "can13"))["buses"]], ["can13", "can13"])
+one_ohm = ec.add_temp(BASE, "tempElmb", 34, [0], series_ohm=1000)
+check("series resistor lands in the formula", "*1000/(2.5-" in one_ohm and "*1000000/(2.5-" not in one_ohm, True)
+
 print()
 print(f"{'ALL TESTS PASSED' if not fails else str(len(fails)) + ' FAILURE(S): ' + ', '.join(fails)}")
 sys.exit(1 if fails else 0)

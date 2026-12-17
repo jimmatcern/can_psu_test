@@ -262,5 +262,8 @@ also during the crate scan:
 ```bash
 elmbpsu-temp read
 elmbpsu-cratescan --use-running-server --temps --temp-csv scan_temps.csv
+./elmbpsu-web.sh start                  # live plot on http://<host>:8080/, CSV in data/
 ```
+
+Sensors renamed in the map? Restart the server too — see the README, *Monitoring the temperatures*.
 

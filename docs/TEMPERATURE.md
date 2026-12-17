@@ -294,6 +294,13 @@ The monitor never raises into the test: an unreachable server or a Bad sensor la
 in `tm.errors` and the sampler keeps retrying (reconnecting on its own). Pass
 `required=True` to raise at start instead, if a test must not run blind.
 
+### A live page and a CSV, in the background
+
+`elmbpsu-web` (or `./elmbpsu-web.sh start|stop|status|log`) serves a plot of the sensors, by
+their map labels, and saves every sweep to `data/temps-<time>.csv`. How to start it, rename a
+sensor so the page keeps working, and what the messages mean when it shows nothing: the
+README, section 8 ("Procedure" and "Troubleshooting" under *Monitoring the temperatures*).
+
 ### With the crate scan
 
 ```bash
